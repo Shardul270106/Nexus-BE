@@ -123,12 +123,14 @@ router.post('/', auth, async (req, res) => {
     const shareResult = buildExpenseShares(splitParticipants, splitType, numAmount, allParticipants);
     if (shareResult.error) return res.status(400).json({ success: false, message: shareResult.error });
 
+    const supportedCategories = ['ACCOMMODATION', 'FOOD', 'TRANSPORT', 'ACTIVITY', 'OTHER'];
+    const normalizedCategory = String(category || 'OTHER').toUpperCase().trim();
     const expense = new Expense({
       tripId,
       payerId,
       description,
       merchant: merchant || '',
-      category: category || 'OTHER',
+      category: supportedCategories.includes(normalizedCategory) ? normalizedCategory : 'OTHER',
       amount: numAmount,
       currency: expenseCurrency,
       date: date ? new Date(date) : new Date(),

@@ -23,9 +23,7 @@ const VALID_CATEGORIES = [
   'ACCOMMODATION',
   'TRANSPORT',
   'ACTIVITY',
-  'SHOPPING',
-  'UTILITIES',
-  'MISC'
+  'OTHER'
 ];
 
 /**
@@ -52,9 +50,12 @@ async function extractTextFromBuffer(fileBuffer, mimeType) {
  */
 function normalizeCurrency(rawCurrency, rawText = '') {
   const curr = (rawCurrency || '').toUpperCase().trim();
-  if (curr.includes('INR') || curr.includes('RS') || curr.includes('₹') || rawText.includes('₹') || /₹|Rs\.|INR/i.test(rawText)) {
+  // Prefer receipt evidence over a model guess. Indian tax identifiers are
+  // useful because Indian receipts often omit a currency symbol.
+  if (/₹|\bRs\.?\s?\d|\bINR\b|\bCGST\b|\bSGST\b|\bIGST\b|\bGSTIN\b|\bFSSAI\b/i.test(rawText)) {
     return 'INR';
   }
+  if (curr.includes('INR') || curr.includes('RS') || curr.includes('₹')) return 'INR';
   if (curr.includes('EUR') || curr.includes('€') || rawText.includes('€')) {
     return 'EUR';
   }
@@ -115,7 +116,7 @@ function extractFinancialAmountsFromText(rawText) {
 
   // 3. Explicit Taxes (CGST, SGST, IGST, GST, VAT, SALES TAX, SERVICE TAX)
   let explicitTax = 0;
-  const taxMatches = rawText.matchAll(/(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax)\s*(?:\([^)]*\)|@\s*\d+%|\d+%)?\s*[:=-]?\s*(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+\.?\d{0,2})/gi);
+  const taxMatches = rawText.matchAll(/(?:cgst|sgst|igst|gst|vat|sales\s*tax|service\s*tax|tax)\s*(?:\([^)]*\)|@\s*\d+%|\d+%)?(?:\s+on\s+(?:rs\.?|inr|₹)?\s*[\d,]+\.?\d{0,2})?\s*[:=-]?\s*(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+\.?\d{0,2})/gi);
   for (const match of taxMatches) {
     if (match && match[1]) {
       const val = parseFloat(match[1].replace(/,/g, ''));
@@ -136,6 +137,21 @@ function extractFinancialAmountsFromText(rawText) {
     }
   }
 
+  // Restaurant bills can contain multiple section subtotals, followed by a
+  // separate final "Total" line. Sum section subtotals and prefer that final
+  // bare total over labels such as "Food Total" and "Liquor Total".
+  const subtotalMatches = [...rawText.matchAll(/(?:sub\s*[-.]?\s*total|subtotal)\s*[:=-]?\s*(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+\.?\d{0,2})/gi)]
+    .map(match => parseFloat(match[1].replace(/,/g, '')))
+    .filter(value => Number.isFinite(value) && value > 0);
+  if (subtotalMatches.length > 1) {
+    explicitSubtotal = Math.round(subtotalMatches.reduce((sum, value) => sum + value, 0) * 100) / 100;
+  }
+  const bareTotalMatches = [...rawText.matchAll(/^\s*(?:\d+\s*\/\s*\d+\s+)?total\s*[:=-]?\s*(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+\.?\d{0,2})\s*$/gim)];
+  if (bareTotalMatches.length) {
+    const finalTotal = parseFloat(bareTotalMatches[bareTotalMatches.length - 1][1].replace(/,/g, ''));
+    if (Number.isFinite(finalTotal) && finalTotal > 0) standaloneTotal = finalTotal;
+  }
+
   return { explicitGrandTotal, explicitSubtotal, explicitTax, standaloneTotal };
 }
 
@@ -147,29 +163,50 @@ function sanitizeAndValidateParsedData(data, rawText = '') {
   // Merchant
   let merchant = (data.merchant || '').trim();
   if (!merchant || merchant.toLowerCase() === 'null' || merchant.toLowerCase() === 'unknown') {
-    merchant = 'Receipt Merchant';
+    const ignoredLine = /tax invoice|invoice|bill no|date\s*:|t\.\s*no|emp\.\s*no|phone|mob\.?|gstin|gst no|vat no|fssai|particulars|qty\s+rate|amount/i;
+    const candidate = String(rawText || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 8).find(line => (
+      /[a-z]/i.test(line) && line.length >= 3 && line.length <= 60 && !ignoredLine.test(line) && !/^\d[\d\s./:-]*$/.test(line)
+    ));
+    merchant = candidate ? candidate.replace(/\s{2,}/g, ' ').slice(0, 50) : 'Receipt Merchant';
   }
 
   // Category
   let category = (data.category || '').toUpperCase().trim();
+  // Keep parser output aligned with Expense.category's Mongoose enum.
+  // These receipt-specific categories do not have dedicated expense categories.
+  if (['SHOPPING', 'UTILITIES'].includes(category)) {
+    category = 'OTHER';
+  }
+  if (category === 'MISC') category = '';
   if (!VALID_CATEGORIES.includes(category)) {
     if (/hotel|resort|stay|inn|lodge|room|airbnb/i.test(merchant + ' ' + rawText)) {
       category = 'ACCOMMODATION';
     } else if (/taxi|cab|uber|flight|train|bus|fuel|petrol|diesel|fare/i.test(merchant + ' ' + rawText)) {
       category = 'TRANSPORT';
-    } else if (/restaurant|cafe|bistro|dine|food|pizza|burger|bar|coffee|swiggy|zomato/i.test(merchant + ' ' + rawText)) {
+    } else if (/restaurant|cafe|bistro|dine|food|pizza|burger|bar|coffee|swiggy|zomato|particulars|food\s*total|liquor\s*total/i.test(merchant + ' ' + rawText)) {
       category = 'FOOD';
     } else if (/ticket|entry|tour|park|museum|event|cinema|movie|show/i.test(merchant + ' ' + rawText)) {
       category = 'ACTIVITY';
     } else if (/store|shop|mart|supermarket|amazon|flipkart|mall/i.test(merchant + ' ' + rawText)) {
-      category = 'SHOPPING';
+      category = 'OTHER';
     } else {
-      category = 'FOOD';
+      category = 'OTHER';
     }
   }
 
   // Date
   let date = data.date;
+  const printedDate = rawText.match(/(?:date\s*[:=-]?\s*)?(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/i);
+  if (printedDate && /\b(?:CGST|SGST|IGST|GSTIN|FSSAI)\b/i.test(rawText)) {
+    const day = Number(printedDate[1]);
+    const month = Number(printedDate[2]);
+    let year = Number(printedDate[3]);
+    if (year < 100) year += 2000;
+    const parsedPrintedDate = new Date(Date.UTC(year, month - 1, day));
+    if (parsedPrintedDate.getUTCFullYear() === year && parsedPrintedDate.getUTCMonth() === month - 1 && parsedPrintedDate.getUTCDate() === day) {
+      date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
   if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     date = new Date().toISOString().split('T')[0];
   }
@@ -197,12 +234,12 @@ function sanitizeAndValidateParsedData(data, rawText = '') {
   const extracted = extractFinancialAmountsFromText(rawText);
 
   // 1. If tax is 0 in AI output but explicit taxes exist in raw text, adopt it
-  if (tax === 0 && extracted.explicitTax > 0) {
+  if (extracted.explicitTax > tax) {
     tax = extracted.explicitTax;
   }
 
   // 2. If subtotal is 0, use explicit subtotal or items sum
-  if (subtotal === 0) {
+  if (extracted.explicitSubtotal > subtotal || subtotal === 0) {
     if (extracted.explicitSubtotal > 0) {
       subtotal = extracted.explicitSubtotal;
     } else if (itemsSum > 0) {
@@ -235,6 +272,10 @@ function sanitizeAndValidateParsedData(data, rawText = '') {
     total = extracted.explicitGrandTotal;
   }
 
+  if (extracted.standaloneTotal > total) {
+    total = extracted.standaloneTotal;
+  }
+
   // 6. CASE: STANDALONE TOTAL IN RAW TEXT IS HIGHER THAN TOTAL
   if (extracted.standaloneTotal > 0 && extracted.standaloneTotal > total && extracted.standaloneTotal !== subtotal) {
     if (extracted.explicitSubtotal > 0 && extracted.standaloneTotal >= extracted.explicitSubtotal) {
@@ -247,7 +288,7 @@ function sanitizeAndValidateParsedData(data, rawText = '') {
 
   // 7. Mathematical consistency check
   const calculatedGrandTotal = Math.round((subtotal + tax + tip) * 100) / 100;
-  if (calculatedGrandTotal > total && (tax > 0 || tip > 0)) {
+  if (calculatedGrandTotal > total && (tax > 0 || tip > 0) && extracted.standaloneTotal === 0 && extracted.explicitGrandTotal === 0) {
     total = calculatedGrandTotal;
   }
 
@@ -432,7 +473,7 @@ Return ONLY a valid JSON object without markdown code blocks, backticks, or extr
 The JSON object MUST conform to this exact structure:
 {
   "merchant": "Merchant / Store / Vendor Name",
-  "category": "FOOD | ACCOMMODATION | TRANSPORT | ACTIVITY | SHOPPING | UTILITIES | MISC",
+  "category": "FOOD | ACCOMMODATION | TRANSPORT | ACTIVITY | OTHER",
   "date": "YYYY-MM-DD",
   "currency": "INR | USD | EUR | GBP | CAD | AUD | JPY",
   "items": [
@@ -455,6 +496,7 @@ CRITICAL RULES FOR ACCURACY:
    - On almost all receipts: total = subtotal + tax + tip - discount.
    - If taxes or fees exist on the bill, "total" MUST be strictly GREATER than "subtotal".
    - If the receipt lists both "Subtotal: X" and "Grand Total: Y" (where Y > X), NEVER set "total" to X. "total" MUST be Y!
+   - If a bill has multiple sections (such as Food Total and Liquor Total), include every section in subtotal/tax calculations and use the final bare "Total" at the bottom as the bill total. Do not mistake a section total for the bill total.
 
 ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 `;
@@ -500,6 +542,12 @@ ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 
   try {
     const rawParsed = JSON.parse(cleanJsonString);
+    // Vision can return successfully while missing printed details. Run OCR on
+    // successful image parses too, so the deterministic currency/date/total
+    // checks below can correct model guesses using text actually on the bill.
+    if (!extractedText && fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0) {
+      extractedText = await extractTextFromBuffer(fileBuffer, mimeType);
+    }
     const result = sanitizeAndValidateParsedData(rawParsed, extractedText);
     result.source = imageUrl ? 'openrouter-vision' : 'openrouter-text';
     return result;

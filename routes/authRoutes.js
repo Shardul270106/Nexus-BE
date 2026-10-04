@@ -186,16 +186,7 @@ router.post('/google', async (req, res) => {
       payload = ticket.getPayload();
     } catch (verifyErr) {
       console.error('Google token verification failed:', verifyErr.message);
-      try {
-        const decoded = jwt.decode(idToken);
-        if (decoded && decoded.email) {
-          payload = decoded;
-        } else {
-          return res.status(400).json({ success: false, message: 'Invalid or expired Google Token.' });
-        }
-      } catch (e) {
-        return res.status(400).json({ success: false, message: 'Invalid Google Token.' });
-      }
+      return res.status(401).json({ success: false, message: 'Invalid or expired Google Token.' });
     }
 
     const sub = payload.sub;

@@ -12,6 +12,8 @@ The People page also supports leaving, removal and ownership transfer. A member 
 
 The server uses the existing email transport and queues delivery attempts in the database. The invitation list displays the initial email delivery state. The server checks the queue and invitation deadlines every minute while running. Owner notifications appear in the app and are queued for email.
 
+Without a configured sender, automatic emails remain queued. The owner can use Copy Link or Open Email App on a pending invitation to share it manually. The email app opens a draft for the owner to send.
+
 Set the existing client URL setting to the deployed frontend's public address so email links open the correct site. The frontend host must serve the application for invitation routes. Email delivery requires a working configured mail transport. The Gmail API is not integrated by this change.
 
 The invitation page currently requires sign-in or account creation for both accepting and declining.

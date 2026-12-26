@@ -149,9 +149,11 @@ const sendLoginAlertEmail = async (user, loginMethod = 'Standard') => {
   }
 };
 
+const isEmailDeliveryConfigured = () => Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS);
+
 // Delivery for the invitation outbox uses the application's configured mail transport.
 const sendNotificationEmail = async ({ email, title, message, path }) => {
-  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+  if (!isEmailDeliveryConfigured()) {
     throw new Error('Email delivery is not configured.');
   }
   const transporter = await getTransporter();
@@ -168,5 +170,6 @@ const sendNotificationEmail = async ({ email, title, message, path }) => {
 module.exports = {
   sendWelcomeEmail,
   sendLoginAlertEmail,
-  sendNotificationEmail
+  sendNotificationEmail,
+  isEmailDeliveryConfigured
 };

@@ -8,6 +8,7 @@ const Trip = require('../models/Trip');
 const AuditLog = require('../models/AuditLog');
 const Expense = require('../models/Expense');
 const Notification = require('../models/Notification');
+const { isEmailDeliveryConfigured } = require('../services/emailService');
 const { planLateJoin } = require('../services/lateJoinExpenses');
 const { queueInvitation, notifyInvitationOutcome, processInvitationWork } = require('../services/invitationNotifications');
 const { recalculateParticipantBalances } = require('../services/calculationService');
@@ -31,9 +32,10 @@ tripRouter.get('/', handler(async (req, res) => {
   const mail = await Notification.find({ key: { $in: invitations.map(i => 'invite:' + i._id + ':initial') } })
     .select('key delivery attempts');
   const deliveryByKey = new Map(mail.map(item => [item.key, item]));
-  res.json({ success: true, invitations: invitations.map(invite => {
+  const emailConfigured = isEmailDeliveryConfigured();
+  res.json({ success: true, emailConfigured, invitations: invitations.map(invite => {
     const item = deliveryByKey.get('invite:' + invite._id + ':initial');
-    return { ...invite.toObject(), emailDelivery: item ? (item.delivery === 'sent' ? 'sent' : item.attempts ? 'delayed' : 'queued') : 'unavailable' };
+    return { ...invite.toObject(), emailDelivery: item?.delivery === 'sent' ? 'sent' : !emailConfigured ? 'not configured' : item ? (item.attempts ? 'delayed' : 'queued') : 'unavailable' };
   }) });
 }));
 

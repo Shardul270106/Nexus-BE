@@ -2,7 +2,7 @@ const Invitation = require('../models/Invitation');
 const Notification = require('../models/Notification');
 const Trip = require('../models/Trip');
 const User = require('../models/User');
-const { sendNotificationEmail } = require('./emailService');
+const { sendNotificationEmail, isEmailDeliveryConfigured } = require('./emailService');
 
 async function enqueueNotification(key, data) {
   return Notification.findOneAndUpdate({ key }, { $setOnInsert: { key, ...data } }, { upsert: true, new: true });
@@ -81,6 +81,8 @@ async function processInvitationWork() {
       await queueInvitation(invite, trip, true);
       await Invitation.updateOne({ _id: invite._id }, { remindedAt: now });
     }
+    // Keep messages queued until a sender is available. In-app notifications still work.
+    if (!isEmailDeliveryConfigured()) return;
     // A short lease lets another process retry if the worker stops during delivery.
     for (let i = 0; i < 50; i++) {
       const item = await Notification.findOneAndUpdate({

@@ -38,6 +38,7 @@ app.use('/api/v1/trips/:tripId/audit', require('./routes/auditRoutes'));
 app.use('/api/v1/trips/:tripId/report', require('./routes/reportRoutes'));
 app.use('/api/v1/trips/:tripId/recommendations', require('./routes/recommendationRoutes'));
 app.use('/api/v1/trips/:tripId/digital-twin', require('./routes/digitalTwinRoutes'));
+app.use('/api/v1/trips/:tripId/destination-photos', require('./routes/destinationPhotoRoutes'));
 
 // Root Health Check Route
 app.get('/', (req, res) => {

@@ -17,6 +17,8 @@ const TripSchema = new mongoose.Schema({
 
   currency: { type: String, default: 'INR' },
   inviteCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
+  invitationMode: { type: String, enum: ['email', 'code'] },
+  isDemo: { type: Boolean, default: false },
   total_cost_estimated: { type: Number, default: 0 },
   total_cost_actual: { type: Number, default: 0 },
   budget: { type: Number, default: 0 },

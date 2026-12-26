@@ -9,7 +9,7 @@ const ParticipantSchema = new mongoose.Schema({
 
   status: {
     type: String,
-    enum: ['provisional', 'confirmed', 'active', 'departed', 'no_show', 'withdrawn', 'removed', 'ghosting'],
+    enum: ['provisional', 'confirmed', 'active', 'departed', 'no_show', 'withdrawn', 'removed', 'left', 'ghosting'],
     default: 'confirmed'
   },
   arrival_date: { type: Date },

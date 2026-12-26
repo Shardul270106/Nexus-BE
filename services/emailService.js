@@ -149,7 +149,24 @@ const sendLoginAlertEmail = async (user, loginMethod = 'Standard') => {
   }
 };
 
+// Delivery for the invitation outbox uses the application's configured mail transport.
+const sendNotificationEmail = async ({ email, title, message, path }) => {
+  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    throw new Error('Email delivery is not configured.');
+  }
+  const transporter = await getTransporter();
+  if (!transporter) throw new Error('Email transport unavailable.');
+  const base = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '');
+  await transporter.sendMail({
+    from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+    to: email,
+    subject: title.replace(/[\r\n]/g, ' '),
+    text: message + (path ? '\n\n' + base + path : '')
+  });
+};
+
 module.exports = {
   sendWelcomeEmail,
-  sendLoginAlertEmail
+  sendLoginAlertEmail,
+  sendNotificationEmail
 };

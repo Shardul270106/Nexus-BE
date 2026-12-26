@@ -15,67 +15,7 @@ const upload = multer({ storage });
 const toCents = value => Math.round(Number(value) * 100);
 const fromCents = value => value / 100;
 
-function buildExpenseShares(rawParticipants, splitType, amount, eligibleParticipants) {
-  if (!['EQUAL', 'PERCENTAGE', 'CUSTOM', 'BY_ITEM'].includes(splitType)) {
-    return { error: 'Choose a supported expense split method.' };
-  }
-  if (!Array.isArray(rawParticipants) || rawParticipants.length === 0) {
-    return { error: 'Select at least one participant for this expense.' };
-  }
-  const normalized = rawParticipants.map(item => {
-    const memberId = item?.memberId || item;
-    const participant = eligibleParticipants.find(person => String(person._id) === String(memberId));
-    return { item, memberId, participant };
-  });
-  if (normalized.some(entry => !entry.participant)) return { error: 'One or more expense participants do not belong to this trip.' };
-  if (new Set(normalized.map(entry => String(entry.memberId))).size !== normalized.length) {
-    return { error: 'A participant cannot be included in an expense more than once.' };
-  }
-
-  const totalCents = toCents(amount);
-  if (!Number.isFinite(totalCents) || totalCents < 0) return { error: 'Expense amount must be a valid non-negative amount.' };
-  const cents = normalized.map(({ item }) => {
-    if (splitType === 'EQUAL') return 0;
-    if (splitType === 'PERCENTAGE') {
-      const percentage = Number(item.customPercentage);
-      return Number.isFinite(percentage) && percentage >= 0 ? toCents((totalCents / 100) * percentage) : NaN;
-    }
-    const amountValue = Number(item.customAmount ?? item.share ?? 0);
-    return Number.isFinite(amountValue) && amountValue >= 0 ? toCents(amountValue) : NaN;
-  });
-
-  if (splitType === 'EQUAL') {
-    const perPerson = Math.floor(totalCents / normalized.length);
-    const shares = normalized.map(() => perPerson);
-    shares[shares.length - 1] += totalCents - perPerson * shares.length;
-    return { participants: normalized.map((entry, index) => ({ memberId: entry.memberId, share: fromCents(shares[index]), shareType: splitType })) };
-  }
-
-  if (cents.some(value => !Number.isFinite(value))) return { error: 'Every participant must have a valid non-negative share.' };
-  if (splitType === 'PERCENTAGE') {
-    const percentages = normalized.reduce((sum, { item }) => sum + Number(item.customPercentage), 0);
-    if (Math.abs(percentages - 100) > 0.0001) return { error: 'Participant percentages must add up to 100%.' };
-    const exact = normalized.map(({ item }) => (totalCents * Number(item.customPercentage)) / 100);
-    const shares = exact.map(Math.floor);
-    let remainder = totalCents - shares.reduce((sum, value) => sum + value, 0);
-    const order = exact.map((value, index) => ({ index, fraction: value - Math.floor(value) }))
-      .sort((a, b) => b.fraction - a.fraction || b.index - a.index);
-    for (let index = 0; remainder > 0; index++, remainder--) shares[order[index % order.length].index]++;
-    cents.splice(0, cents.length, ...shares);
-  } else if (cents.reduce((sum, value) => sum + value, 0) !== totalCents) {
-    return { error: 'Participant shares must add up exactly to the expense total.' };
-  }
-
-  return {
-    participants: normalized.map(({ item, memberId }, index) => ({
-      memberId,
-      share: fromCents(cents[index]),
-      shareType: splitType,
-      ...(splitType === 'PERCENTAGE' ? { customPercentage: Number(item.customPercentage) } : {}),
-      ...(splitType === 'CUSTOM' ? { customAmount: fromCents(cents[index]) } : {})
-    }))
-  };
-}
+const { buildExpenseShares } = require('../services/expenseShares');
 
 // POST /api/v1/trips/:tripId/expenses - Create expense
 router.post('/', auth, async (req, res) => {
@@ -101,6 +41,10 @@ router.post('/', auth, async (req, res) => {
     }
 
     const allParticipants = await Participant.find({ trip_id: tripId, status: { $in: ['active', 'confirmed'] } });
+    if (trip.invitationMode === 'email' && String(trip.organizer_id) !== String(req.user.userId) &&
+        !allParticipants.some(p => String(p.user_id) === String(req.user.userId))) {
+      return res.status(403).json({ success: false, message: 'Join the trip before adding expenses.' });
+    }
     const numAmount = fromCents(toCents(amount));
     if (!Number.isFinite(numAmount) || numAmount < 0) {
       return res.status(400).json({ success: false, message: 'Expense amount must be a valid non-negative amount.' });
@@ -238,7 +182,10 @@ router.put('/:eid', auth, async (req, res) => {
     const changes = [];
     const normalizedAmount = amount === undefined ? expense.amount : fromCents(toCents(amount));
     const amountChanged = amount !== undefined && normalizedAmount !== Number(expense.amount);
-    const tripParticipants = await Participant.find({ trip_id: tripId, status: { $ne: 'removed' } });
+    const previousIds = (expense.participants || []).map(p => String(p.memberId));
+    const tripParticipants = (await Participant.find({ trip_id: tripId })).filter(p =>
+      ['active', 'confirmed'].includes(p.status) || previousIds.includes(String(p._id)) || String(p._id) === String(expense.payerId)
+    );
 
     if (description && description !== expense.description) {
       changes.push({ field: 'description', before: expense.description, after: description });

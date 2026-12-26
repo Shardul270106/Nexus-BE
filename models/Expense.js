@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const ExpenseParticipantSchema = new mongoose.Schema({
   memberId: { type: mongoose.Schema.Types.ObjectId, ref: 'Participant', required: true },
   share: { type: Number, required: true, default: 0 },
-  shareType: { type: String, enum: ['EQUAL', 'CUSTOM', 'PERCENTAGE', 'BY_ITEM'], default: 'EQUAL' },
+  shareType: { type: String, enum: ['EQUAL', 'WEIGHTED', 'CUSTOM', 'PERCENTAGE', 'BY_ITEM'], default: 'EQUAL' },
   customAmount: { type: Number },
   customPercentage: { type: Number }
 }, { _id: false });

@@ -10,8 +10,11 @@ const LedgerEntry = require('../models/LedgerEntry');
 const Payment = require('../models/Payment');
 const Refund = require('../models/Refund');
 const Settlement = require('../models/Settlement');
+const Invitation = require('../models/Invitation');
+const Notification = require('../models/Notification');
 const auth = require('../middleware/auth');
 const { recalculateParticipantBalances } = require('../services/calculationService');
+const { createDemoTrip } = require('../services/demoTrip');
 
 // Helper to generate unique readable invite code
 const generateInviteCode = () => {
@@ -47,6 +50,7 @@ router.post('/', auth, async (req, res) => {
       destination: destination || '',
       organizer_id: req.user.userId,
       inviteCode,
+      invitationMode: 'email',
       start_date: new Date(start_date),
       end_date: new Date(end_date),
       currency: currency || 'USD',
@@ -91,6 +95,13 @@ router.post('/', auth, async (req, res) => {
   }
 });
 
+router.post('/demo', auth, async (req, res, next) => {
+  try {
+    const trip = await createDemoTrip(req.user);
+    res.status(201).json({ success: true, trip });
+  } catch (err) { next(err); }
+});
+
 // POST /api/v1/trips/join - Member joins trip with invite code
 router.post('/join', auth, async (req, res) => {
   try {
@@ -103,6 +114,9 @@ router.post('/join', auth, async (req, res) => {
     const trip = await Trip.findOne({ inviteCode: cleanCode });
     if (!trip) {
       return res.status(404).json({ success: false, message: 'No trip found matching this invite code. Please check with your host.' });
+    }
+    if (trip.invitationMode === 'email') {
+      return res.status(400).json({ success: false, message: 'This trip requires an email invitation from its owner.' });
     }
 
     // Check if user is already a participant
@@ -169,6 +183,7 @@ router.get('/', auth, async (req, res) => {
   try {
     // Find participants matching user_id or email
     const participantRecords = await Participant.find({
+      status: { $in: ['active', 'confirmed'] },
       $or: [{ user_id: req.user.userId }, { email: req.user.email.toLowerCase() }]
     });
     const tripIds = participantRecords.map(p => p.trip_id);
@@ -216,6 +231,11 @@ router.get('/:tripId', auth, async (req, res) => {
     }
 
     const participants = await Participant.find({ trip_id: trip._id });
+    if (trip.invitationMode === 'email' &&
+        String(trip.organizer_id?._id || trip.organizer_id) !== String(req.user.userId) &&
+        !participants.some(p => ['active', 'confirmed'].includes(p.status) && String(p.user_id) === String(req.user.userId))) {
+      return res.status(403).json({ success: false, message: 'Join this trip by accepting an invitation first.' });
+    }
     const expenses = await Expense.find({ tripId: trip._id, status: { $ne: 'DELETED' } }).populate('payerId', 'name email');
     const bookings = await Booking.find({ trip_id: trip._id, status: { $ne: 'cancelled' } });
     const itineraryBlocks = await ItineraryBlock.find({ trip_id: trip._id }).lean();
@@ -228,8 +248,10 @@ router.get('/:tripId', auth, async (req, res) => {
     const totalBookingCost = bookings.reduce((sum, b) => sum + b.total_cost, 0);
 
     // Current user's participant profile
-    const myParticipant = updatedParticipants.find(
-      p => (p.user_id && p.user_id.toString() === req.user.userId) || p.email === req.user.email
+    const myParticipant = updatedParticipants.find(p =>
+      ['active', 'confirmed'].includes(p.status) &&
+      ((p.user_id && p.user_id.toString() === req.user.userId) ||
+        (trip.invitationMode !== 'email' && p.email === req.user.email))
     );
 
     res.json({
@@ -327,6 +349,8 @@ router.delete('/:tripId', auth, async (req, res) => {
       Payment.deleteMany({ trip_id: tripId }),
       Refund.deleteMany({ trip_id: tripId }),
       Settlement.deleteMany({ tripId: tripId }),
+      Invitation.deleteMany({ tripId }),
+      Notification.deleteMany({ tripId }),
       Trip.findByIdAndDelete(tripId)
     ]);
 

@@ -19,6 +19,9 @@ router.post('/', auth, async (req, res) => {
     if (!trip) {
       return res.status(404).json({ success: false, message: 'Trip not found.' });
     }
+    if (trip.invitationMode === 'email') {
+      return res.status(400).json({ success: false, message: 'Invite members by email and wait for acceptance.' });
+    }
 
     if (!name || !email) {
       return res.status(400).json({ success: false, message: 'Name and email are required.' });
@@ -99,6 +102,10 @@ router.put('/:pid', auth, async (req, res) => {
     }
 
     const { name, phone, status, cost_tier, tier_multiplier, arrival_date, departure_date, venmo_handle, paypal_email, upi_id } = req.body;
+    const trip = await Trip.findById(tripId);
+    if (trip?.invitationMode === 'email' && status && status !== participant.status) {
+      return res.status(400).json({ success: false, message: 'Use the invitation or leave/remove flow to change membership.' });
+    }
 
     if (name) participant.name = name;
     if (phone !== undefined) participant.phone = phone;
@@ -183,7 +190,21 @@ router.delete('/:pid', auth, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Participant not found.' });
     }
 
-    participant.status = 'removed';
+    const trip = await Trip.findById(tripId);
+    if (!trip) return res.status(404).json({ success: false, message: 'Trip not found.' });
+    const isOwner = String(trip.organizer_id) === String(req.user.userId);
+    const isSelf = participant.user_id && String(participant.user_id) === String(req.user.userId);
+    if (!isOwner && !isSelf) return res.status(403).json({ success: false, message: 'Only the owner or member can remove this membership.' });
+    if (String(participant.user_id) === String(trip.organizer_id)) {
+      return res.status(400).json({ success: false, message: 'Transfer ownership before leaving the trip.' });
+    }
+    await recalculateParticipantBalances(tripId);
+    const refreshed = await Participant.findById(pid);
+    if (Math.round((refreshed.balance || 0) * 100) !== 0) {
+      return res.status(400).json({ success: false, message: 'Settle the outstanding balance before leaving or removing this member.' });
+    }
+
+    participant.status = isSelf ? 'left' : 'removed';
     participant.removed_at = new Date();
     await participant.save();
 

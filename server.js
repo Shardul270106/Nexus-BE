@@ -25,6 +25,10 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // Routes
 app.use('/api/v1/auth', require('./routes/authRoutes'));
 app.use('/api/v1/trips', require('./routes/tripRoutes'));
+const { tripRouter: invitationTripRouter, memberRouter: invitationMemberRouter } = require('./routes/invitationRoutes');
+app.use('/api/v1/trips/:tripId/invitations', invitationTripRouter);
+app.use('/api/v1/invitations', invitationMemberRouter);
+app.use('/api/v1/notifications', require('./routes/notificationRoutes'));
 app.use('/api/v1/trips/:tripId/participants', require('./routes/participantRoutes'));
 app.use('/api/v1/trips/:tripId/bookings', require('./routes/bookingRoutes'));
 app.use('/api/v1/trips/:tripId/itinerary', require('./routes/itineraryRoutes'));
@@ -62,4 +66,5 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`[TripLedger Server]: Running on port ${PORT}`);
+  require('./services/invitationNotifications').startInvitationWorker();
 });

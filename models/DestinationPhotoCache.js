@@ -14,6 +14,7 @@ const cacheSchema = new mongoose.Schema({
   attemptedIds: [String],
   lockUntil: { type: Date, default: null },
   nextAttempt: { type: Date, default: null },
+  locationPolicyVersion: { type: Number, default: 0 },
   complete: { type: Boolean, default: false }
 }, { timestamps: true });
 

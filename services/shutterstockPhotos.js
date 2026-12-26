@@ -1,6 +1,8 @@
 const PhotoCache = require('../models/DestinationPhotoCache');
 const PhotoUsage = require('../models/DestinationPhotoUsage');
 const { rankPhotos } = require('./photoRanking');
+const { descriptionMatches, getCountryPlaces, containsPlace, normalizeText } = require('./photoLocation');
+const { imageFingerprint, nearDuplicate, similarDescriptions } = require('./photoSimilarity');
 
 const MAX_IMAGES = 3;
 const MAX_MONTHLY_LICENSES = 500;
@@ -9,13 +11,21 @@ const MINUTE = 60 * 1000;
 
 const normalizeDestination = (value) => String(value || '').trim().replace(/\s+/g, ' ').slice(0, 160).toLowerCase();
 
-const isRelevantPhoto = (image, destination) => {
+const isRelevantPhoto = (image, destination, countryPlaces = null) => {
   if (!image?.id || image.is_editorial || image.is_adult || image.is_ai_generated) return false;
-  const place = normalizeDestination(destination).split(',')[0].trim();
-  const keywords = (image.keywords || []).map(item => typeof item === 'string' ? item : item?.keyword || '');
-  const text = normalizeDestination([image.description, ...keywords].filter(Boolean).join(' '));
-  return Boolean(place && text.includes(place));
+  return descriptionMatches(image.description, destination, countryPlaces);
 };
+
+function uniqueCachedImages(images, destination, countryPlaces) {
+  const selected = [];
+  for (const image of images || []) {
+    if (!isRelevantPhoto({ id: image.imageId, description: image.description }, destination, countryPlaces)) continue;
+    const fingerprint = image.data?.length ? imageFingerprint(image.data) : null;
+    if (selected.some(item => nearDuplicate(fingerprint, item.fingerprint) || similarDescriptions(image.description, item.image.description))) continue;
+    selected.push({ image, fingerprint });
+  }
+  return selected;
+}
 
 async function shutterstockRequest(path, options = {}) {
   const response = await fetch(`https://api.shutterstock.com${path}`, {
@@ -60,8 +70,8 @@ async function downloadImage(url) {
   return data;
 }
 
-function publicPhotos(cache) {
-  const images = (cache?.images || []).filter(image => image.data?.length).map(image => ({
+function publicPhotos(cache, destination, countryPlaces) {
+  const images = uniqueCachedImages(cache?.images, destination, countryPlaces).map(item => item.image).filter(image => image.data?.length).map(image => ({
     id: image.imageId, title: image.description, description: image.description, aspect: image.aspect, image
   }));
   return rankPhotos(images).map(({ image }) => ({
@@ -78,6 +88,7 @@ async function getShutterstockPhotos(destination) {
   if (!key || !process.env.SHUTTERSTOCK_API_TOKEN || !process.env.SHUTTERSTOCK_SUBSCRIPTION_ID) {
     return { photos: [], status: 'unconfigured' };
   }
+  const countryPlaces = await getCountryPlaces(destination);
 
   try {
     await PhotoCache.updateOne({ _id: key }, { $setOnInsert: { images: [], attemptedIds: [] } }, { upsert: true });
@@ -85,8 +96,15 @@ async function getShutterstockPhotos(destination) {
     if (error.code !== 11000) throw error;
   }
   let cache = await PhotoCache.findById(key);
+  if (cache.locationPolicyVersion !== 2) {
+    const images = uniqueCachedImages(cache.images, destination, countryPlaces).map(({ image }) => image.toObject ? image.toObject() : image);
+    await PhotoCache.updateOne({ _id: key, locationPolicyVersion: { $ne: 2 } }, {
+      $set: { images, complete: images.length >= MAX_IMAGES, nextAttempt: null, locationPolicyVersion: 2 }
+    });
+    cache = await PhotoCache.findById(key);
+  }
   if (cache.complete || (cache.nextAttempt && cache.nextAttempt > new Date())) {
-    return { photos: publicPhotos(cache), status: 'ready' };
+    return { photos: publicPhotos(cache, destination, countryPlaces), status: 'ready' };
   }
 
   const now = new Date();
@@ -100,7 +118,7 @@ async function getShutterstockPhotos(destination) {
   }, { $set: { lockUntil: new Date(now.getTime() + 3 * MINUTE) } }, { new: true });
 
   if (!cache) {
-    return { photos: publicPhotos(await PhotoCache.findById(key)), status: 'generating' };
+    return { photos: publicPhotos(await PhotoCache.findById(key), destination, countryPlaces), status: 'generating' };
   }
 
   let retryDelay = 24 * 60 * MINUTE;
@@ -121,11 +139,26 @@ async function getShutterstockPhotos(destination) {
         per_page: '50', view: 'full', safe: 'true', sort: 'relevance'
       });
       const result = await shutterstockRequest(`/v2/images/search?${query}`);
-      const candidates = (result.data || []).filter(image => isRelevantPhoto(image, destination))
-        .map(image => ({ ...image, title: image.description || '', keywords: image.keywords || [] }));
-      for (const image of rankPhotos(candidates, candidates.length, { scenicOnly: true })) {
+      const candidates = (result.data || []).filter(image => isRelevantPhoto(image, destination, countryPlaces))
+        .map(image => ({ ...image, title: image.description || '', keywords: image.keywords || [],
+          regionTags: (countryPlaces || []).filter(name => containsPlace(image.description, name)).map(normalizeText) }));
+      const ranked = rankPhotos(candidates, 15, { scenicOnly: true, diverseRegions: Boolean(countryPlaces) });
+      // Compare search thumbnails before spending a license on a near-duplicate.
+      for (let index = 0; index < ranked.length; index += 4) {
+        await Promise.all(ranked.slice(index, index + 4).map(async image => {
+          const url = image.assets?.large_thumb?.url || image.assets?.small_thumb?.url;
+          if (!url) return;
+          try {
+            const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+            if (response.ok) image.fingerprint = imageFingerprint(Buffer.from(await response.arrayBuffer()));
+          } catch { /* Description matching remains available. */ }
+        }));
+      }
+      const selected = uniqueCachedImages(cache.images, destination, countryPlaces).map(({ image, fingerprint }) => ({ description: image.description, fingerprint }));
+      for (const image of ranked) {
         if (cache.images.length >= MAX_IMAGES) break;
-        if (!isRelevantPhoto(image, destination) || cache.attemptedIds.includes(image.id)) continue;
+        if (!isRelevantPhoto(image, destination, countryPlaces) || cache.attemptedIds.includes(image.id)) continue;
+        if (selected.some(item => nearDuplicate(image.fingerprint, item.fingerprint) || similarDescriptions(image.description, item.description))) continue;
         if (!await reserveLicense()) break;
 
         // Record the attempt first so a page reload cannot license the same image again.
@@ -144,9 +177,16 @@ async function getShutterstockPhotos(destination) {
         await PhotoCache.updateOne({ _id: key }, { $push: { images: entry } });
         cache.images.push(entry);
         const data = await downloadImage(downloadUrl);
+        const fingerprint = imageFingerprint(data);
+        if (selected.some(item => nearDuplicate(fingerprint, item.fingerprint))) {
+          await PhotoCache.updateOne({ _id: key }, { $pull: { images: { imageId: image.id } } });
+          cache.images.pop();
+          continue;
+        }
         await PhotoCache.updateOne({ _id: key, 'images.imageId': image.id }, {
           $set: { 'images.$.data': data }, $unset: { 'images.$.downloadUrl': 1 }
         });
+        selected.push({ description: entry.description, fingerprint });
       }
     }
     complete = cache.images.length >= MAX_IMAGES;
@@ -158,7 +198,7 @@ async function getShutterstockPhotos(destination) {
       $set: { lockUntil: null, complete, nextAttempt: complete ? null : new Date(Date.now() + retryDelay) }
     });
   }
-  return { photos: publicPhotos(await PhotoCache.findById(key)), status: 'ready' };
+  return { photos: publicPhotos(await PhotoCache.findById(key), destination, countryPlaces), status: 'ready' };
 }
 
 module.exports = { getShutterstockPhotos, normalizeDestination, isRelevantPhoto };

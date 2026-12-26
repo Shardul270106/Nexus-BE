@@ -7,7 +7,7 @@ const SCENES = [
   ['city', /\b(skyline|cityscape|old town|village|townscape|street view)\b/i],
   ['countryside', /\b(countryside|farmland|rice terraces|vineyard|tea garden)\b/i]
 ];
-const EXCLUDE = /\b(map|maps|logo|logos|flag|flags|diagram|illustration|painting|poster|brochure|collage|banner|screenshot|document|portrait|selfie|passport|ticket|close[- ]?up|stamp|coin|coat of arms|watermark|watermarked|apples?|fruits?|flowers?|grass|leaves|leaf|butterfly|insects?|birds?|petroglyphs?)\b/i;
+const EXCLUDE = /\b(map|maps|logo|logos|flag|flags|diagram|illustration|painting|poster|brochure|collage|banner|screenshot|document|portrait|selfie|passport|ticket|close[- ]?up|stamp|coin|coat of arms|watermark|watermarked|apples?|fruits?|flowers?|grass|leaves|leaf|butterfly|insects?|birds?|petroglyphs?|candle|lantern|lamp|statue|woman|women|girl|boy|person|people|snails?|shells?|seashells?|mollusks?|coral|macro)\b/i;
 const LIGHT = /\b(sunset|sunrise|golden hour|dusk|dawn|twilight|mist|misty|fog|sunlit|blue hour)\b/i;
 const VIEW = /\b(panoramic|panorama|aerial|landscape|scenic|viewpoint|vista|overlooking|wide view|drone|reflection|reflections)\b/i;
 const LOW_VALUE = /\b(inside|interior|museum exhibit|traffic|parking|festival|procession|ceremony|meeting|protest|construction|railway station|shop|market stall|food|dish|menu)\b/i;
@@ -43,7 +43,7 @@ function photoScore(photo) {
   return { score, scene: titleScene || scenicScenes[0] || scenes[0] || 'other', lighting: LIGHT.test(text), scenic: scenes.length > 0 || VIEW.test(text) || LIGHT.test(text) };
 }
 
-function rankPhotos(photos, limit = 3, { scenicOnly = false } = {}) {
+function rankPhotos(photos, limit = 3, { scenicOnly = false, diverseRegions = false } = {}) {
   const candidates = photos.map(photo => ({ photo, details: photoScore(photo) }))
     .filter(item => item.details && (!scenicOnly || (item.details.scenic && item.details.score >= 7)));
   const chosen = [];
@@ -53,14 +53,16 @@ function rankPhotos(photos, limit = 3, { scenicOnly = false } = {}) {
   const subjectWords = title => new Set(String(title || '').toLowerCase().replace(/\.[a-z]+$/, '')
     .split(/[^a-z]+/).filter(word => word.length > 3 && !['beach', 'river', 'view', 'from', 'with', 'landscape', 'panorama', 'panoramic', 'india', 'the', 'and'].includes(word)));
   const subjects = [];
+  const regions = new Set();
   while (chosen.length < limit && candidates.length) {
     candidates.sort((a, b) => {
       const adjusted = item => {
         const words = subjectWords(item.photo.title);
         const repeated = subjects.some(previous => [...words].filter(word => previous.has(word)).length >= 2);
+        const sameRegion = diverseRegions && (item.photo.regionTags || []).some(region => regions.has(region));
         return item.details.score - (scenes.has(item.details.scene) ? 2 : 0)
           - (hasLighting && item.details.lighting ? 3 : 0)
-          + (chosen.length && !hasLighting && item.details.lighting ? 1 : 0) - (repeated ? 4 : 0);
+          + (chosen.length && !hasLighting && item.details.lighting ? 1 : 0) - (repeated ? 4 : 0) - (sameRegion ? 12 : 0);
       };
       return adjusted(b) - adjusted(a) || String(a.photo.id).localeCompare(String(b.photo.id));
     });
@@ -70,6 +72,7 @@ function rankPhotos(photos, limit = 3, { scenicOnly = false } = {}) {
     scenes.add(next.details.scene);
     hasLighting ||= next.details.lighting;
     subjects.push(subjectWords(next.photo.title));
+    for (const region of next.photo.regionTags || []) regions.add(region);
     chosen.push(next.photo);
   }
   return chosen;

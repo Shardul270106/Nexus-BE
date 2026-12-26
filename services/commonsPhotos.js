@@ -3,6 +3,8 @@ const inFlight = new Map();
 const TTL = 30 * 60 * 1000;
 const { photoScore, rankPhotos } = require('./photoRanking');
 const { measureImageQuality } = require('./imageQuality');
+const { commonsLocationMatches, countryName, normalizeText } = require('./photoLocation');
+const { imageFingerprint, nearDuplicate, similarDescriptions } = require('./photoSimilarity');
 
 const titleKey = title => String(title || '').replace(/_/g, ' ').toLowerCase();
 const categoryPriority = title => {
@@ -70,13 +72,18 @@ async function buildCommonsPhotos(place, key) {
   };
   const title = place.split(',')[0].trim();
   const candidates = new Map();
-  const addFile = (file, qualityTier = 0) => {
+  const addFile = (file, qualityTier = 0, verifiedCategory = false) => {
     if (!/^File:.*\.(jpe?g|webp)$/i.test(file)) return;
     const name = file.replace(/^File:/i, '');
     const key = titleKey(file);
-    const candidate = { id: key, title: name, qualityTier };
+    const candidate = { id: key, title: name, qualityTier, verifiedCategory };
     if (!photoScore(candidate)) return;
-    if (!candidates.has(key) || candidates.get(key).qualityTier < qualityTier) candidates.set(key, candidate);
+    const previous = candidates.get(key);
+    if (previous) {
+      candidate.qualityTier = Math.max(previous.qualityTier, qualityTier);
+      candidate.verifiedCategory ||= previous.verifiedCategory;
+    }
+    candidates.set(key, candidate);
   };
 
   // Category membership avoids relying on Commons full-text search, which can be busy.
@@ -96,7 +103,7 @@ async function buildCommonsPhotos(place, key) {
   const visited = new Set(roots.map(root => titleKey(`Category:${root}`)));
   const collect = ({ category, members }) => {
     const tier = categoryPriority(category);
-    for (const member of members) if (member.ns === 6) addFile(member.title, Math.max(0, tier));
+    for (const member of members) if (member.ns === 6) addFile(member.title, Math.max(0, tier), true);
   };
   categories.forEach(collect);
   let children = categories.flatMap(item => item.members.filter(member => member.ns === 14).map(member => member.title));
@@ -135,15 +142,21 @@ async function buildCommonsPhotos(place, key) {
     const description = plainText(metadata?.ImageDescription?.value || page.title?.replace(/^File:/, ''));
     if (!info || !['image/jpeg', 'image/webp'].includes(info.mime) || !license || !author) continue;
     if (!info.thumburl || !info.descriptionurl) continue;
+    const candidate = candidates.get(titleKey(page.title));
+    if (!commonsLocationMatches(metadata, page.title, place, candidate?.verifiedCategory)) continue;
+    const regionTags = String(metadata?.Categories?.value || '').split('|')
+      .filter(name => /\b(province|district|county|state|prefecture|governorate|region)\b/i.test(name))
+      .map(name => normalizeText(name.replace(/\s+(province|district|county|state|prefecture|governorate|region)$/i, '')));
     photos.push({
       id: `commons-${page.pageid}`, src: info.thumburl, description: description.slice(0, 180),
       title: page.title.replace(/^File:/, ''), width: info.width, height: info.height,
-      qualityTier: candidates.get(titleKey(page.title))?.qualityTier || 0,
+      qualityTier: candidate?.qualityTier || 0, regionTags,
       source: 'Wikimedia Commons', sourceUrl: info.descriptionurl, author, license,
       licenseUrl: licenseLink(license)
     });
   }
-  const visualCandidates = rankPhotos(photos, 18, { scenicOnly: true });
+  const diversity = { scenicOnly: true, diverseRegions: Boolean(countryName(place)) };
+  const visualCandidates = rankPhotos(photos, 18, diversity);
   await inBatches(visualCandidates, 3, async photo => {
     try {
       const response = await fetch(photo.src, {
@@ -152,10 +165,18 @@ async function buildCommonsPhotos(place, key) {
       });
       if (!response.ok || Number(response.headers.get('content-length')) > 3 * 1024 * 1024) return;
       const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length <= 3 * 1024 * 1024) photo.visualScore = measureImageQuality(bytes);
+      if (bytes.length <= 3 * 1024 * 1024) {
+        photo.visualScore = measureImageQuality(bytes);
+        photo.fingerprint = imageFingerprint(bytes);
+      }
     } catch { /* Keep the metadata ranking if a thumbnail cannot be read. */ }
   });
-  const ranked = rankPhotos(visualCandidates, 3, { scenicOnly: true });
+  const ranked = [];
+  for (const photo of rankPhotos(visualCandidates, visualCandidates.length, diversity)) {
+    if (ranked.some(other => nearDuplicate(photo.fingerprint, other.fingerprint) || similarDescriptions(photo.title, other.title))) continue;
+    ranked.push(photo);
+    if (ranked.length === 3) break;
+  }
   if (cache.size >= 200) cache.delete(cache.keys().next().value);
   cache.set(key, { photos: ranked, expires: Date.now() + TTL });
   return ranked;

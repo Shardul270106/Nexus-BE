@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeDestination, isRelevantPhoto, getShutterstockPhotos } = require('../services/shutterstockPhotos');
 const { permittedLicense } = require('../services/commonsPhotos');
+const { rankPhotos } = require('../services/photoRanking');
+const { measureImageQuality } = require('../services/imageQuality');
+const jpeg = require('jpeg-js');
 const PhotoCache = require('../models/DestinationPhotoCache');
 const PhotoUsage = require('../models/DestinationPhotoUsage');
 
@@ -20,6 +23,33 @@ test('Commons fallback accepts only reusable licenses', () => {
   assert.equal(permittedLicense(metadata('CC0')), 'CC0');
   assert.equal(permittedLicense(metadata('CC BY-NC 4.0')), null);
   assert.equal(permittedLicense(metadata('All rights reserved')), null);
+});
+
+test('scenic selection favors landscapes and varied views over documents and close-ups', () => {
+  const photos = [
+    { id: '1', title: 'Manali apples close-up', width: 2000, height: 1300 },
+    { id: '2', title: 'Manali mountain valley panorama', width: 2000, height: 1300 },
+    { id: '3', title: 'Manali river at golden hour', width: 1600, height: 900 },
+    { id: '4', title: 'Manali tourist map', width: 2000, height: 1300 },
+    { id: '5', title: 'Manali old town architecture', width: 1600, height: 900 }
+  ];
+  assert.deepEqual(rankPhotos(photos, 3, { scenicOnly: true }).map(p => p.id), ['2', '3', '5']);
+});
+
+test('underexposed thumbnails receive a lower visual score', () => {
+  const makeImage = (dark) => {
+    const width = 160, height = 120, data = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const index = (y * width + x) * 4;
+      data[index] = dark ? 5 : 70 + x % 100;
+      data[index + 1] = dark ? 5 : 80 + y % 100;
+      data[index + 2] = dark ? 5 : 130;
+      data[index + 3] = 255;
+    }
+    return jpeg.encode({ data, width, height }, 85).data;
+  };
+  assert.ok(measureImageQuality(makeImage(true)) < measureImageQuality(makeImage(false)));
+  assert.equal(measureImageQuality(Buffer.from('not a jpeg')), 0);
 });
 
 test('licenses stock photos once and reuses the stored copies', async (t) => {
@@ -60,7 +90,7 @@ test('licenses stock photos once and reuses the stored copies', async (t) => {
   t.mock.method(PhotoUsage, 'updateOne', async () => {});
   t.mock.method(PhotoUsage, 'findOneAndUpdate', async () => ({ reservations: ++reservations }));
   t.mock.method(global, 'fetch', async (url) => {
-    if (String(url).includes('/images/search')) return Response.json({ data: [1, 2, 3].map(id => ({ id: String(id), description: 'Ratnagiri beach' })) });
+    if (String(url).includes('/images/search')) return Response.json({ data: [1, 2, 3].map(id => ({ id: String(id), description: 'Ratnagiri beach', aspect: 1.5 })) });
     if (String(url).includes('/images/licenses')) {
       licenses++;
       return Response.json({ data: [{ download: { url: `https://download.shutterstock.com/${licenses}.jpg` } }] });

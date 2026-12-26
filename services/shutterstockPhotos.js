@@ -1,5 +1,6 @@
 const PhotoCache = require('../models/DestinationPhotoCache');
 const PhotoUsage = require('../models/DestinationPhotoUsage');
+const { rankPhotos } = require('./photoRanking');
 
 const MAX_IMAGES = 3;
 const MAX_MONTHLY_LICENSES = 500;
@@ -60,7 +61,10 @@ async function downloadImage(url) {
 }
 
 function publicPhotos(cache) {
-  return (cache?.images || []).filter(image => image.data?.length).map(image => ({
+  const images = (cache?.images || []).filter(image => image.data?.length).map(image => ({
+    id: image.imageId, title: image.description, description: image.description, aspect: image.aspect, image
+  }));
+  return rankPhotos(images).map(({ image }) => ({
     id: image.imageId,
     src: `data:image/jpeg;base64,${Buffer.from(image.data).toString('base64')}`,
     description: image.description || '',
@@ -114,10 +118,12 @@ async function getShutterstockPhotos(destination) {
     if (cache.images.length < MAX_IMAGES) {
       const query = new URLSearchParams({
         query: destination.trim(), image_type: 'photo', orientation: 'horizontal',
-        per_page: '30', view: 'full', safe: 'true'
+        per_page: '50', view: 'full', safe: 'true', sort: 'relevance'
       });
       const result = await shutterstockRequest(`/v2/images/search?${query}`);
-      for (const image of result.data || []) {
+      const candidates = (result.data || []).filter(image => isRelevantPhoto(image, destination))
+        .map(image => ({ ...image, title: image.description || '', keywords: image.keywords || [] }));
+      for (const image of rankPhotos(candidates, candidates.length, { scenicOnly: true })) {
         if (cache.images.length >= MAX_IMAGES) break;
         if (!isRelevantPhoto(image, destination) || cache.attemptedIds.includes(image.id)) continue;
         if (!await reserveLicense()) break;
@@ -134,7 +140,7 @@ async function getShutterstockPhotos(destination) {
         });
         const downloadUrl = licensed.data?.[0]?.download?.url;
         if (!downloadUrl) throw new Error('Shutterstock did not return a licensed download');
-        const entry = { imageId: image.id, downloadUrl, description: String(image.description || destination).slice(0, 300) };
+        const entry = { imageId: image.id, downloadUrl, description: String(image.description || destination).slice(0, 300), aspect: image.aspect };
         await PhotoCache.updateOne({ _id: key }, { $push: { images: entry } });
         cache.images.push(entry);
         const data = await downloadImage(downloadUrl);

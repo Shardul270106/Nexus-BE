@@ -1,5 +1,27 @@
 const cache = new Map();
+const inFlight = new Map();
 const TTL = 30 * 60 * 1000;
+const { photoScore, rankPhotos } = require('./photoRanking');
+const { measureImageQuality } = require('./imageQuality');
+
+const titleKey = title => String(title || '').replace(/_/g, ' ').toLowerCase();
+const categoryPriority = title => {
+  if (/\b(by user|unidentified|maps|flags|logos|people|events|festivals|flora|fauna)\b/i.test(title)) return -1;
+  if (/^Category:Featured pictures/i.test(title)) return 8;
+  if (/^Category:Quality images/i.test(title)) return 5;
+  if (/^Category:Valued images/i.test(title)) return 3;
+  if (/^Category:(Nature|Geography|Beaches|Coasts|Mountains|Landscapes|Lakes|Rivers|Waterfalls|Forests|Forts|Castles|National parks|Viewpoints|Tourist attractions)\b/i.test(title)) return 1;
+  return -1;
+};
+
+async function inBatches(items, size, fn) {
+  const results = [];
+  for (let index = 0; index < items.length; index += size) {
+    const batch = await Promise.allSettled(items.slice(index, index + size).map(fn));
+    results.push(...batch.filter(result => result.status === 'fulfilled').map(result => result.value));
+  }
+  return results;
+}
 
 const plainText = (value) => String(value || '').replace(/<[^>]*>/g, ' ')
   .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
@@ -27,6 +49,15 @@ async function getCommonsPhotos(destination, limit = 3) {
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.photos.slice(0, limit);
 
+  if (!inFlight.has(key)) {
+    const task = buildCommonsPhotos(place, key).finally(() => inFlight.delete(key));
+    inFlight.set(key, task);
+  }
+  return (await inFlight.get(key)).slice(0, limit);
+}
+
+async function buildCommonsPhotos(place, key) {
+
   const request = async (host, params) => {
     const response = await fetch(`https://${host}/w/api.php?${new URLSearchParams(params)}`, {
       headers: { 'User-Agent': 'TripLedger/1.0 (https://nexustrip.vercel.app)' },
@@ -38,30 +69,63 @@ async function getCommonsPhotos(destination, limit = 3) {
     return result;
   };
   const title = place.split(',')[0].trim();
-  // Article images work even when Commons' full-text search is temporarily busy.
-  const articles = await Promise.allSettled(['en.wikivoyage.org', 'en.wikipedia.org'].map(host =>
-    request(host, { action: 'query', format: 'json', titles: title, redirects: '1', prop: 'images', imlimit: '100' })
-  ));
-  const titles = [];
+  const candidates = new Map();
+  const addFile = (file, qualityTier = 0) => {
+    if (!/^File:.*\.(jpe?g|webp)$/i.test(file)) return;
+    const name = file.replace(/^File:/i, '');
+    const key = titleKey(file);
+    const candidate = { id: key, title: name, qualityTier };
+    if (!photoScore(candidate)) return;
+    if (!candidates.has(key) || candidates.get(key).qualityTier < qualityTier) candidates.set(key, candidate);
+  };
+
+  // Category membership avoids relying on Commons full-text search, which can be busy.
+  const roots = [...new Set([title, ...(/\b(district|city|state|province)$/i.test(title) ? [] : [`${title} district`])])];
+  const getCategory = async (category) => ({
+    category,
+    members: (await request('commons.wikimedia.org', {
+      action: 'query', format: 'json', list: 'categorymembers', cmtitle: category,
+      cmtype: 'file|subcat', cmlimit: '200'
+    })).query?.categorymembers || []
+  });
+  const [categories, articles] = await Promise.all([
+    inBatches(roots.map(root => `Category:${root}`), 3, getCategory),
+    inBatches(['en.wikivoyage.org', 'en.wikipedia.org'], 2, host =>
+      request(host, { action: 'query', format: 'json', titles: title, redirects: '1', prop: 'images', imlimit: '100' }))
+  ]);
+  const visited = new Set(roots.map(root => titleKey(`Category:${root}`)));
+  const collect = ({ category, members }) => {
+    const tier = categoryPriority(category);
+    for (const member of members) if (member.ns === 6) addFile(member.title, Math.max(0, tier));
+  };
+  categories.forEach(collect);
+  let children = categories.flatMap(item => item.members.filter(member => member.ns === 14).map(member => member.title));
+  for (let depth = 0; depth < 2; depth++) {
+    children = [...new Set(children)].filter(category => !visited.has(titleKey(category)) && categoryPriority(category) >= 0)
+      .sort((a, b) => categoryPriority(b) - categoryPriority(a)).slice(0, depth === 0 ? 10 : 5);
+    children.forEach(category => visited.add(titleKey(category)));
+    const found = await inBatches(children, 3, getCategory);
+    found.forEach(collect);
+    children = found.flatMap(item => item.members.filter(member => member.ns === 14).map(member => member.title));
+  }
+
   for (const article of articles) {
-    if (article.status !== 'fulfilled') continue;
-    for (const page of Object.values(article.value.query?.pages || {})) {
+    for (const page of Object.values(article.query?.pages || {})) {
       for (const image of page.images || []) {
-        if (!/\.(jpe?g|webp)$/i.test(image.title) || /\b(map|logo|icon|flag|diagram|symbol|locator|coat of arms)\b/i.test(image.title)) continue;
-        if (!titles.includes(image.title)) titles.push(image.title);
+        addFile(image.title);
       }
     }
   }
-  const pages = [];
-  for (let index = 0; index < Math.min(titles.length, 40); index += 10) {
-    const batch = titles.slice(index, index + 10);
-    const result = await request('commons.wikimedia.org', {
-      action: 'query', format: 'json', titles: batch.join('|'), redirects: '1',
-      prop: 'imageinfo', iiprop: 'url|mime|extmetadata', iiurlwidth: '900'
-    });
-    pages.push(...Object.values(result.query?.pages || {}));
-    if (pages.filter(page => permittedLicense(page.imageinfo?.[0]?.extmetadata)).length >= 8) break;
+  const shortlist = rankPhotos([...candidates.values()], 80);
+  const batches = [];
+  for (let index = 0; index < shortlist.length; index += 10) {
+    batches.push(shortlist.slice(index, index + 10).map(item => `File:${item.title}`));
   }
+  const details = await inBatches(batches, 3, batch => request('commons.wikimedia.org', {
+    action: 'query', format: 'json', titles: batch.join('|'), redirects: '1',
+    prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '900'
+  }));
+  const pages = details.flatMap(result => Object.values(result.query?.pages || {}));
   const photos = [];
   for (const page of pages) {
     const info = page.imageinfo?.[0];
@@ -73,14 +137,28 @@ async function getCommonsPhotos(destination, limit = 3) {
     if (!info.thumburl || !info.descriptionurl) continue;
     photos.push({
       id: `commons-${page.pageid}`, src: info.thumburl, description: description.slice(0, 180),
+      title: page.title.replace(/^File:/, ''), width: info.width, height: info.height,
+      qualityTier: candidates.get(titleKey(page.title))?.qualityTier || 0,
       source: 'Wikimedia Commons', sourceUrl: info.descriptionurl, author, license,
       licenseUrl: licenseLink(license)
     });
-    if (photos.length === 3) break;
   }
+  const visualCandidates = rankPhotos(photos, 18, { scenicOnly: true });
+  await inBatches(visualCandidates, 3, async photo => {
+    try {
+      const response = await fetch(photo.src, {
+        headers: { 'User-Agent': 'TripLedger/1.0 (https://nexustrip.vercel.app)' },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!response.ok || Number(response.headers.get('content-length')) > 3 * 1024 * 1024) return;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length <= 3 * 1024 * 1024) photo.visualScore = measureImageQuality(bytes);
+    } catch { /* Keep the metadata ranking if a thumbnail cannot be read. */ }
+  });
+  const ranked = rankPhotos(visualCandidates, 3, { scenicOnly: true });
   if (cache.size >= 200) cache.delete(cache.keys().next().value);
-  cache.set(key, { photos, expires: Date.now() + TTL });
-  return photos.slice(0, limit);
+  cache.set(key, { photos: ranked, expires: Date.now() + TTL });
+  return ranked;
 }
 
 module.exports = { getCommonsPhotos, permittedLicense };

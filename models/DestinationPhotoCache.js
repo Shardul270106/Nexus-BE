@@ -4,7 +4,8 @@ const imageSchema = new mongoose.Schema({
   imageId: { type: String, required: true },
   downloadUrl: String,
   data: Buffer,
-  description: String
+  description: String,
+  aspect: Number
 }, { _id: false });
 
 const cacheSchema = new mongoose.Schema({

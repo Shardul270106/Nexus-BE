@@ -13,4 +13,6 @@ The subscription ID identifies the plan. It cannot authenticate API requests. Se
 
 The backend stores licensed copies and reuses them for the same normalized destination. It reserves at most 500 license attempts per UTC calendar month across this database. Failed attempts count toward this local limit. Shutterstock's own subscription limit still applies, including usage outside this application. Without the token or subscription ID, the Commons fallback remains available.
 
+Photo selection favors scenic views, good resolution and varied subjects. Commons thumbnails also receive a lightweight exposure, color and detail check. Selection is automatic, so results depend on the available licensed photographs. Existing Shutterstock licenses are reused when possible.
+
 Run `node --test test/destinationPhotos.test.js` from the backend directory to check the photo selection and cache behavior.

@@ -28,7 +28,7 @@ tripRouter.get('/', handler(async (req, res) => {
   const trip = await Trip.findById(req.params.tripId);
   if (!trip) return fail(res, 404, 'Trip not found.');
   if (!isOwner(trip, req.user)) return fail(res, 403, 'Only the owner can manage invitations.');
-  const invitations = await Invitation.find({ tripId: trip._id }).sort({ createdAt: -1 });
+  const invitations = await Invitation.find({ tripId: trip._id, dismissedAt: null }).sort({ createdAt: -1 });
   const mail = await Notification.find({ key: { $in: invitations.map(i => 'invite:' + i._id + ':initial') } })
     .select('key delivery attempts');
   const deliveryByKey = new Map(mail.map(item => [item.key, item]));
@@ -37,6 +37,17 @@ tripRouter.get('/', handler(async (req, res) => {
     const item = deliveryByKey.get('invite:' + invite._id + ':initial');
     return { ...invite.toObject(), emailDelivery: item?.delivery === 'sent' ? 'sent' : !emailConfigured ? 'not configured' : item ? (item.attempts ? 'delayed' : 'queued') : 'unavailable' };
   }) });
+}));
+
+tripRouter.post('/:id/dismiss', handler(async (req, res) => {
+  const trip = await Trip.findById(req.params.tripId);
+  if (!trip) return fail(res, 404, 'Trip not found.');
+  if (!isOwner(trip, req.user)) return fail(res, 403, 'Only the owner can dismiss invitations.');
+  const invite = await Invitation.findOneAndUpdate({
+    _id: req.params.id, tripId: trip._id, status: 'cancelled', dismissedAt: null
+  }, { dismissedAt: new Date() }, { new: true });
+  if (!invite) return fail(res, 409, 'This invitation cannot be dismissed.');
+  res.json({ success: true });
 }));
 
 tripRouter.post('/', handler(async (req, res) => {

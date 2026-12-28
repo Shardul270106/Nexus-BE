@@ -10,6 +10,7 @@ const InvitationSchema = new mongoose.Schema({
   reminderAt: { type: Date, required: true },
   remindedAt: Date,
   respondedAt: Date,
+  dismissedAt: Date,
   responderName: String,
   ownerNotifiedAt: Date,
   participantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Participant' }

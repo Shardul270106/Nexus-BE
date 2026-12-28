@@ -149,21 +149,32 @@ const sendLoginAlertEmail = async (user, loginMethod = 'Standard') => {
   }
 };
 
-const isEmailDeliveryConfigured = () => Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS);
+const isBrevoConfigured = () => Boolean(process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL);
+const isEmailDeliveryConfigured = () => isBrevoConfigured() || Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS);
 
 // Delivery for the invitation outbox uses the application's configured mail transport.
 const sendNotificationEmail = async ({ email, title, message, path }) => {
   if (!isEmailDeliveryConfigured()) {
     throw new Error('Email delivery is not configured.');
   }
+  const base = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '');
+  const subject = title.replace(/[\r\n]/g, ' ');
+  const text = message + (path ? '\n\n' + base + path : '');
+  if (isBrevoConfigured()) {
+    const { sendViaBrevo } = require('./brevoDelivery');
+    await sendViaBrevo({
+      sender: { name: 'NexusTrip', email: process.env.BREVO_SENDER_EMAIL },
+      to: email, subject, text
+    }, process.env.BREVO_API_KEY);
+    return;
+  }
   const transporter = await getTransporter();
   if (!transporter) throw new Error('Email transport unavailable.');
-  const base = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '');
   await transporter.sendMail({
     from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
     to: email,
-    subject: title.replace(/[\r\n]/g, ' '),
-    text: message + (path ? '\n\n' + base + path : '')
+    subject,
+    text
   });
 };
 

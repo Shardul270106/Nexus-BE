@@ -16,7 +16,9 @@ Without a configured sender, automatic emails remain queued. The owner can use C
 
 Set `CLIENT_URL` to the deployed frontend's public address so email links open the correct site. The frontend host must serve the application for invitation routes.
 
-Invitation delivery uses Nodemailer and the configured SMTP transport. The backend expects `EMAIL_USER` and `EMAIL_PASS` for the sender, with optional `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, and `SMTP_SECURE` settings. Keep credentials on the backend. Gmail API enablement is unnecessary for SMTP delivery.
+Invitation and queued notification delivery uses Brevo's transactional HTTPS API when both `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` are set. The sender must be accepted by Brevo. Set `CLIENT_URL` to the public frontend URL. Keep credentials on the backend. Brevo may rewrite a free Gmail sender address.
+
+When Brevo is not configured, the existing Nodemailer SMTP transport uses `EMAIL_USER` and `EMAIL_PASS`, with optional `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, and `SMTP_SECURE`. Render Free blocks outbound SMTP ports 465 and 587, so use the HTTPS integration on that plan. Welcome and login-alert emails still use SMTP.
 
 The invitation page currently requires sign-in or account creation for both accepting and declining.
 

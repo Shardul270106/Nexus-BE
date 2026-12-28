@@ -150,7 +150,9 @@ const sendLoginAlertEmail = async (user, loginMethod = 'Standard') => {
 };
 
 const isBrevoConfigured = () => Boolean(process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL);
-const isEmailDeliveryConfigured = () => isBrevoConfigured() || Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS);
+const isResendConfigured = () => Boolean(process.env.RESEND_API_KEY && process.env.RESEND_FROM);
+const isGmailConfigured = () => Boolean(process.env.GMAIL_ACCESS_TOKEN && process.env.GMAIL_SENDER);
+const isEmailDeliveryConfigured = () => isGmailConfigured() || isResendConfigured() || isBrevoConfigured() || Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS);
 
 // Delivery for the invitation outbox uses the application's configured mail transport.
 const sendNotificationEmail = async ({ email, title, message, path }) => {
@@ -166,6 +168,16 @@ const sendNotificationEmail = async ({ email, title, message, path }) => {
       sender: { name: 'NexusTrip', email: process.env.BREVO_SENDER_EMAIL },
       to: email, subject, text
     }, process.env.BREVO_API_KEY);
+    return;
+  }
+  if (isGmailConfigured()) {
+    const { sendViaGmail } = require('./gmailDelivery');
+    await sendViaGmail({ from: process.env.GMAIL_SENDER, to: email, subject, text }, process.env.GMAIL_ACCESS_TOKEN);
+    return;
+  }
+  if (isResendConfigured()) {
+    const { sendViaResend } = require('./resendDelivery');
+    await sendViaResend({ from: process.env.RESEND_FROM, to: email, subject, text }, process.env.RESEND_API_KEY);
     return;
   }
   const transporter = await getTransporter();

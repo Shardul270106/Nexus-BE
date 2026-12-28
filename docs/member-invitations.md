@@ -16,9 +16,13 @@ Without a configured sender, automatic emails remain queued. The owner can use C
 
 Set `CLIENT_URL` to the deployed frontend's public address so email links open the correct site. The frontend host must serve the application for invitation routes.
 
-Invitation and queued notification delivery uses Brevo's transactional HTTPS API when both `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` are set. The sender must be accepted by Brevo. Set `CLIENT_URL` to the public frontend URL. Keep credentials on the backend. Brevo may rewrite a free Gmail sender address.
+Invitation and queued notification delivery prefers Brevo's transactional HTTPS API when both `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` are set. The sender must be accepted by Brevo. Brevo may rewrite a free Gmail sender address. Set `CLIENT_URL` to the public frontend URL. Keep credentials on the backend.
 
-When Brevo is not configured, the existing Nodemailer SMTP transport uses `EMAIL_USER` and `EMAIL_PASS`, with optional `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, and `SMTP_SECURE`. Render Free blocks outbound SMTP ports 465 and 587, so use the HTTPS integration on that plan. Welcome and login-alert emails still use SMTP.
+Without Brevo configured, the app uses Gmail when `GMAIL_ACCESS_TOKEN` and `GMAIL_SENDER` are set. The sender must match the authorized Gmail account. This transport accepts an already authorized access token. Access tokens expire, and this implementation does not renew them. For continuous delivery, a token renewal mechanism is still required.
+
+Without Brevo or Gmail configured, the app uses Resend's HTTPS API when both `RESEND_API_KEY` and `RESEND_FROM` are set. Use a sender on your verified domain, for example `NexusTrip <invites@yourdomain.com>`. The `onboarding@resend.dev` sender is limited to testing with the Resend account's own email address.
+
+When no HTTPS provider is configured, the existing Nodemailer SMTP transport uses `EMAIL_USER` and `EMAIL_PASS`, with optional `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, and `SMTP_SECURE`. Render Free blocks outbound SMTP ports 465 and 587, so use an HTTPS integration on that plan. Welcome and login-alert emails still use SMTP.
 
 The invitation page currently requires sign-in or account creation for both accepting and declining.
 

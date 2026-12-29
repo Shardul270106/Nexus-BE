@@ -1,6 +1,9 @@
 const ActionDraft = require('../models/ActionDraft');
 const AuditLog = require('../models/AuditLog');
 const { enqueueEvent } = require('./outboxService');
+const TripGroupMessage = require('../models/TripGroupMessage');
+const TripDocument = require('../models/TripDocument');
+const { sharedActionSummary } = require('./sharedTripChat');
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 
@@ -12,16 +15,16 @@ function draftStateError(status, expiresAt, now = new Date()) {
 }
 
 // Callers supply an already validated preview and the current trip and user.
-async function createDraft({ tripId, createdBy, type, payload, targetVersion = null }, now = new Date()) {
+async function createDraft({ tripId, createdBy, type, payload, targetVersion = null, shareToGroup = false }, now = new Date()) {
   return ActionDraft.create({
-    tripId, createdBy, type, payload, targetVersion,
+    tripId, createdBy, type, payload, targetVersion, shareToGroup,
     expiresAt: new Date(now.getTime() + DEFAULT_TTL_MS)
   });
 }
 
 // The caller provides a transaction-aware domain handler. All database changes
 // made by the handler must use the supplied session.
-async function executeDraft({ draftId, tripId, actorId, handler, getTargetVersion, now = new Date() }) {
+async function executeDraft({ draftId, tripId, actorId, actorName, handler, getTargetVersion, now = new Date() }) {
   const session = await ActionDraft.startSession();
   try {
     let result;
@@ -47,6 +50,15 @@ async function executeDraft({ draftId, tripId, actorId, handler, getTargetVersio
       draft.result = result;
       draft.executedAt = now;
       await draft.save({ session });
+      if (draft.shareToGroup) {
+        const document = draft.payload?.documentId
+          ? await TripDocument.findById(draft.payload.documentId).select('originalName').session(session).lean() : null;
+        await TripGroupMessage.create([{
+          tripId, userId: actorId, senderName: actorName || 'Traveler', kind: 'activity',
+          text: sharedActionSummary(draft.type, draft.payload, result), actionType: draft.type, actionId: draft._id,
+          documentId: draft.payload?.documentId || undefined, documentName: document?.originalName
+        }], { session });
+      }
       await AuditLog.create([{
         tripId, actorId, action: 'ASSISTANT_ACTION_CONFIRMED',
         target: { type: 'ACTION_DRAFT', id: String(draft._id) },

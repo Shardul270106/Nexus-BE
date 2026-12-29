@@ -10,6 +10,7 @@ const ActionDraftSchema = new mongoose.Schema({
   },
   payload: { type: mongoose.Schema.Types.Mixed, required: true },
   targetVersion: { type: String, default: null },
+  shareToGroup: { type: Boolean, default: false },
   expiresAt: { type: Date, required: true },
   status: {
     type: String,

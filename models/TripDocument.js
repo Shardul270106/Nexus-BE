@@ -9,6 +9,7 @@ const TripDocumentSchema = new mongoose.Schema({
   sizeBytes: { type: Number, required: true, min: 0 },
   mediaType: { type: String, required: true },
   storageKey: { type: String, default: '' },
+  sharedAt: Date,
   status: { type: String, enum: ['pending', 'processing', 'review', 'imported', 'failed'], default: 'pending' },
   extractedData: { type: mongoose.Schema.Types.Mixed, default: null },
   confirmedData: { type: mongoose.Schema.Types.Mixed, default: null },

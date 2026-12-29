@@ -28,6 +28,7 @@ const { createPoll, voteOnPoll, resolvePlace } = require('../services/tripCoordi
 const { createDraft, executeDraft, cancelDraft } = require('../services/actionDraftService');
 const { previewItineraryAddition, executeItineraryAddition } = require('../services/itineraryDraftAction');
 const { documentHash, extractReceipt, extractItinerary } = require('../services/documentExtractionService');
+const { storeTripFile, removeTripFile, openTripFile } = require('../services/tripFileStorage');
 const { prepareExpense, prepareImport, findImportWarnings, findExpenseWarnings, importContextVersion, ensureDocumentAvailable, executeExpenseDraft, executeImportDraft } = require('../services/documentDraftActions');
 const multer = require('multer');
 const documentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
@@ -259,7 +260,7 @@ async function getTripWorkspace(req, res) {
         !participants.some(p => ['active', 'confirmed'].includes(p.status) && String(p.user_id) === String(req.user.userId))) {
       return res.status(403).json({ success: false, message: 'Join this trip by accepting an invitation first.' });
     }
-    const coordinationRequest = req.path.includes('/coordination');
+    const coordinationRequest = req.path.includes('/coordination') && !req.path.endsWith('/coordination/assistant');
     const expenses = coordinationRequest ? [] : await Expense.find({ tripId: trip._id, status: { $ne: 'DELETED' } }).populate('payerId', 'name email');
     const bookings = coordinationRequest ? [] : await Booking.find({ trip_id: trip._id, status: { $ne: 'cancelled' } });
     const itineraryBlocks = coordinationRequest ? [] : await ItineraryBlock.find({ trip_id: trip._id }).lean();
@@ -279,12 +280,14 @@ async function getTripWorkspace(req, res) {
     );
 
     if (req.path.includes('/coordination')) {
-      if (!isFeatureEnabled('voting')) return res.status(404).json({ success: false, message: 'Group planning is disabled.' });
+      const sharedChat = isFeatureEnabled('assistant');
+      const voting = isFeatureEnabled('voting');
+      if (!sharedChat && !voting) return res.status(404).json({ success: false, message: 'Group planning is disabled.' });
       const isHost = String(trip.organizer_id?._id || trip.organizer_id) === String(req.user.userId);
       if (!myParticipant && !isHost) return res.status(403).json({ success: false, message: 'Join the trip first.' });
       try {
         if (req.method === 'GET') {
-          const messages = await TripGroupMessage.find({ tripId: trip._id }).sort({ createdAt: -1 }).limit(100).lean();
+          const messages = await TripGroupMessage.find({ tripId: trip._id }).sort({ createdAt: -1, _id: -1 }).limit(100).lean();
           const polls = await TripPoll.find({
             tripId: trip._id,
             $or: [
@@ -302,6 +305,18 @@ async function getTripWorkspace(req, res) {
           });
           return res.status(201).json({ success: true, message });
         }
+        if (req.path.endsWith('/assistant')) {
+          if (!sharedChat) return res.status(404).json({ success: false, message: 'Trip assistant is disabled.' });
+          const question = String(req.body.message || '').trim();
+          if (!question || question.length > 2000) throw new Error('Enter a question up to 2,000 characters.');
+          const answer = await answerTripQuestion({ trip, participants: updatedParticipants, expenses, bookings, itineraryBlocks }, question);
+          const messages = await TripGroupMessage.create([
+            { tripId: trip._id, userId: req.user.userId, senderName: req.user.name || 'Traveler', kind: 'message', text: question },
+            { tripId: trip._id, senderName: 'NexusTrip Assistant', kind: 'assistant', text: answer.text, sources: answer.sources }
+          ]);
+          return res.status(201).json({ success: true, messages });
+        }
+        if (!voting) return res.status(404).json({ success: false, message: 'Voting is disabled.' });
         if (req.path.endsWith('/polls')) {
           const poll = await createPoll({ trip, participants, actor: req.user, isHost, input: req.body });
           return res.status(201).json({ success: true, poll });
@@ -338,17 +353,20 @@ async function getTripWorkspace(req, res) {
       const existing = await TripDocument.findOne({ tripId: trip._id, contentHash });
       if (existing?.status === 'imported') return res.status(409).json({ success: false, message: 'This file was already imported.' });
       if (existing && existing.kind !== kind) return res.status(409).json({ success: false, message: 'This file was already classified differently.' });
+      let storedKey = '';
       try {
         const extractedData = kind === 'receipt'
           ? await extractReceipt(file.buffer, file.originalname, file.mimetype)
           : await extractItinerary(file.buffer);
+        if (req.body.shareToGroup === 'true' && !existing?.storageKey) storedKey = await storeTripFile(file, trip._id, req.user.userId);
         const doc = await TripDocument.findOneAndUpdate({ tripId: trip._id, contentHash, status: { $ne: 'imported' } }, {
-          $set: { extractedData, status: 'review' },
+          $set: { extractedData, status: 'review', ...(storedKey ? { storageKey: storedKey } : {}) },
           $setOnInsert: { uploadedBy: req.user.userId, kind, originalName: file.originalname, sizeBytes: file.size, mediaType: file.mimetype }
         }, { upsert: true, new: true, setDefaultsOnInsert: true });
         const warnings = kind === 'itinerary' ? findImportWarnings(extractedData.items, itineraryBlocks, bookings) : [];
         return res.json({ success: true, documentId: doc._id, extractedData, warnings });
       } catch (error) {
+        if (storedKey) await removeTripFile(storedKey).catch(() => {});
         return res.status(400).json({ success: false, message: error.message });
       }
     }
@@ -381,7 +399,7 @@ async function getTripWorkspace(req, res) {
             payload = previewItineraryAddition(input, trip);
           } else return res.status(400).json({ success: false, message: 'This action type is not available yet.' });
           const targetVersion = type === 'document.import' ? importContextVersion(itineraryBlocks, bookings) : null;
-          const draft = await createDraft({ tripId, createdBy: actorId, type, payload, targetVersion });
+          const draft = await createDraft({ tripId, createdBy: actorId, type, payload, targetVersion, shareToGroup: req.body.shareToGroup === true });
           const warnings = type === 'document.import' ? findImportWarnings(payload.items, itineraryBlocks, bookings)
             : type === 'expense.create' ? findExpenseWarnings(payload, expenses) : [];
           return res.status(201).json({ success: true, draft, warnings });
@@ -392,7 +410,7 @@ async function getTripWorkspace(req, res) {
         }
         if (req.params.draftOperation === 'confirm') {
           const result = await executeDraft({
-            draftId: req.params.draftId, tripId, actorId,
+            draftId: req.params.draftId, tripId, actorId, actorName: req.user.name,
             getTargetVersion: async (_, session) => {
               const blocks = await ItineraryBlock.find({ trip_id: tripId }).session(session);
               const activeBookings = await Booking.find({ trip_id: tripId, status: { $ne: 'cancelled' } }).session(session);
@@ -474,12 +492,31 @@ async function getTripWorkspace(req, res) {
 router.get('/:tripId/assistant/messages', auth, getTripWorkspace);
 router.get('/:tripId/coordination', auth, getTripWorkspace);
 router.post('/:tripId/coordination/messages', auth, getTripWorkspace);
+router.post('/:tripId/coordination/assistant', auth, getTripWorkspace);
 router.post('/:tripId/coordination/polls', auth, getTripWorkspace);
 router.post('/:tripId/coordination/polls/:pollId/votes', auth, getTripWorkspace);
 router.post('/:tripId/coordination/polls/:pollId/decision', auth, getTripWorkspace);
 router.post('/:tripId/coordination/polls/:pollId/resolve', auth, getTripWorkspace);
 router.post('/:tripId/assistant/messages', auth, getTripWorkspace);
 router.post('/:tripId/documents', auth, receiveDocument, getTripWorkspace);
+router.get('/:tripId/documents/:documentId/file', auth, async (req, res) => {
+  try {
+    const trip = await Trip.findById(req.params.tripId).select('organizer_id invitationMode').lean();
+    if (!trip) return res.status(404).json({ success: false, message: 'Trip not found.' });
+    const member = String(trip.organizer_id) === String(req.user.userId) || await Participant.exists({
+      trip_id: trip._id, status: { $in: ['active', 'confirmed'] },
+      $or: [{ user_id: req.user.userId }, ...(trip.invitationMode !== 'email' ? [{ email: req.user.email }] : [])]
+    });
+    if (!member) return res.status(403).json({ success: false, message: 'Join the trip first.' });
+    const doc = await TripDocument.findOne({ _id: req.params.documentId, tripId: trip._id, status: 'imported', sharedAt: { $ne: null } }).lean();
+    if (!doc?.storageKey) return res.status(404).json({ success: false, message: 'Shared file not found.' });
+    res.type(doc.mediaType);
+    res.attachment(doc.originalName);
+    const stream = openTripFile(doc.storageKey);
+    stream.on('error', () => { if (!res.headersSent) res.status(404).end(); else res.destroy(); });
+    stream.pipe(res);
+  } catch { if (!res.headersSent) res.status(400).json({ success: false, message: 'Unable to open the file.' }); }
+});
 router.post('/:tripId/action-drafts', auth, getTripWorkspace);
 router.get('/:tripId/action-drafts/:draftId', auth, getTripWorkspace);
 router.post('/:tripId/action-drafts/:draftId/:draftOperation(confirm|cancel)', auth, getTripWorkspace);
@@ -546,6 +583,9 @@ router.delete('/:tripId', auth, async (req, res) => {
     }
 
     const tripId = trip._id;
+
+    const storedDocuments = await TripDocument.find({ tripId, storageKey: { $nin: ['', null] } }).select('storageKey').lean();
+    for (const doc of storedDocuments) await removeTripFile(doc.storageKey);
 
     // Permanently remove all trip-related collections and data
     await Promise.all([

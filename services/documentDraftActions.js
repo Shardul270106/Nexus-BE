@@ -106,6 +106,7 @@ async function ensureDocumentAvailable(documentId, tripId, kind, session = null)
 
 async function executeExpenseDraft(draft, session, trip, actorName) {
   const doc = await ensureDocumentAvailable(draft.payload.documentId, trip._id, 'receipt', session);
+  if (draft.shareToGroup && doc && !doc.storageKey) throw new Error('Upload the bill again to share its original file.');
   const data = await prepareExpense(draft.payload, trip, session);
   const [expense] = await Expense.create([{
     tripId: trip._id, payerId: data.payerId, description: data.description, merchant: data.merchant,
@@ -116,6 +117,7 @@ async function executeExpenseDraft(draft, session, trip, actorName) {
   await recalculateParticipantBalances(trip._id, session);
   if (doc) {
     doc.status = 'imported';
+    if (draft.shareToGroup && doc.storageKey) doc.sharedAt = new Date();
     doc.confirmedData = data;
     doc.resultRefs = [{ type: 'expense', id: String(expense._id) }];
     doc.importedAt = new Date();
@@ -127,6 +129,7 @@ async function executeExpenseDraft(draft, session, trip, actorName) {
 async function executeImportDraft(draft, session, trip) {
   const doc = await ensureDocumentAvailable(draft.payload.documentId, trip._id, 'itinerary', session);
   if (!doc) throw new Error('An itinerary document is required.');
+  if (draft.shareToGroup && !doc.storageKey) throw new Error('Upload the itinerary again to share its original file.');
   const data = prepareImport(draft.payload, trip);
   const people = await Participant.find({ trip_id: trip._id, status: { $in: ['active', 'confirmed'] } }).session(session);
   const selected = people.filter(p => data.participantIds.map(String).includes(String(p._id)));
@@ -170,6 +173,7 @@ async function executeImportDraft(draft, session, trip) {
     }
   }
   doc.status = 'imported';
+  if (draft.shareToGroup && doc.storageKey) doc.sharedAt = new Date();
   doc.confirmedData = data;
   doc.resultRefs = results;
   doc.importedAt = new Date();

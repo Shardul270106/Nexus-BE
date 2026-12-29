@@ -32,6 +32,9 @@ function answerLiveBalances(data, question) {
 }
 
 async function answerTripQuestion(data, question) {
+  if (/^(hi|hello|hey|good (morning|afternoon|evening))[!,.\s]*$/i.test(question.trim())) {
+    return { text: `Hi! I can help with ${data.trip.name}'s itinerary, bookings, expenses or packing. What would you like to know?`, sources: [], mode: 'greeting' };
+  }
   const packing = answerPacking(data, question);
   if (packing) return packing;
   const liveAnswer = answerLiveBalances(data, question);

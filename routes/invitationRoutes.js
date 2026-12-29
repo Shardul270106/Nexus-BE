@@ -8,6 +8,8 @@ const Trip = require('../models/Trip');
 const AuditLog = require('../models/AuditLog');
 const Expense = require('../models/Expense');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
+const { activateTripParticipant } = require('../services/tripMembership');
 const { isEmailDeliveryConfigured } = require('../services/emailService');
 const { planLateJoin } = require('../services/lateJoinExpenses');
 const { queueInvitation, notifyInvitationOutcome, processInvitationWork } = require('../services/invitationNotifications');
@@ -65,18 +67,49 @@ tripRouter.post('/', handler(async (req, res) => {
   const elapsed = await Invitation.findOneAndUpdate({ tripId: trip._id, email, status: 'pending', expiresAt: { $lte: new Date(now) } },
     { status: 'expired', respondedAt: new Date(now) }, { new: true });
   if (elapsed) await notifyInvitationOutcome(elapsed, trip);
-  if (await Invitation.exists({ tripId: trip._id, email, status: 'pending' })) {
+  const account = await User.findOne({ email }).select('name email');
+  const pending = await Invitation.findOne({ tripId: trip._id, email, status: 'pending' });
+  if (pending && !account) {
     return fail(res, 409, 'An invitation is already pending for this email.');
   }
-  let invite;
-  try {
-    invite = await Invitation.create({
-      tripId: trip._id, email, multiplier, costTier: req.body.costTier || 'STANDARD',
-      reminderAt: new Date(now + 5 * 86400000), expiresAt: new Date(now + 7 * 86400000)
+  let invite = pending;
+  if (!invite) {
+    try {
+      invite = await Invitation.create({
+        tripId: trip._id, email, multiplier, costTier: req.body.costTier || 'STANDARD',
+        reminderAt: new Date(now + 5 * 86400000), expiresAt: new Date(now + 7 * 86400000)
+      });
+    } catch (err) {
+      if (err.code === 11000) return fail(res, 409, 'An invitation is already pending for this email.');
+      throw err;
+    }
+  }
+  if (account) {
+    const claimed = await Invitation.findOneAndUpdate({ _id: invite._id, status: 'pending' }, {
+      status: 'accepted', addedDirectly: true, ownerNotifiedAt: new Date(), multiplier,
+      costTier: req.body.costTier || 'STANDARD'
+    }, { new: true });
+    if (!claimed) return fail(res, 409, 'This invitation is no longer pending.');
+    let participant;
+    try {
+      participant = await activateTripParticipant({ trip, user: account, email, multiplier, costTier: claimed.costTier });
+      await Invitation.updateOne({ _id: claimed._id }, { participantId: participant._id });
+    } catch (err) {
+      await Invitation.updateOne({ _id: claimed._id }, {
+        status: 'pending', addedDirectly: false, $unset: { ownerNotifiedAt: 1 }
+      });
+      throw err;
+    }
+    if (trip.invitationMode !== 'email') {
+      trip.invitationMode = 'email';
+      await trip.save();
+    }
+    await recalculateParticipantBalances(trip._id);
+    await AuditLog.create({
+      tripId: trip._id, action: 'PARTICIPANT_ADDED', actorId: req.user.userId, actorName: req.user.name,
+      target: { type: 'PARTICIPANT', id: String(participant._id) }, reason: 'Added existing account ' + email
     });
-  } catch (err) {
-    if (err.code === 11000) return fail(res, 409, 'An invitation is already pending for this email.');
-    throw err;
+    return res.status(201).json({ success: true, addedDirectly: true, participant, message: 'Member added to the trip.' });
   }
   await queueInvitation(invite, trip);
   if (trip.invitationMode !== 'email') {
@@ -248,18 +281,9 @@ memberRouter.post('/:id/:outcome', handler(async (req, res) => {
   if (!claimed) return fail(res, 409, 'This invitation is no longer pending.');
   if (status === 'accepted') {
     try {
-      let participant = await Participant.findOne({ trip_id: trip._id, email: invite.email });
-      if (!participant) participant = new Participant({ trip_id: trip._id, email: invite.email });
-      participant.user_id = req.user.userId;
-      participant.name = req.user.name;
-      participant.status = 'active';
-      participant.cost_tier = invite.costTier;
-      participant.tier_multiplier = invite.multiplier;
-      participant.arrival_date = trip.start_date;
-      participant.departure_date = trip.end_date;
-      participant.leftDate = undefined;
-      participant.removed_at = undefined;
-      await participant.save();
+      const participant = await activateTripParticipant({
+        trip, user: req.user, email: invite.email, multiplier: invite.multiplier, costTier: invite.costTier
+      });
       await Invitation.updateOne({ _id: invite._id }, { participantId: participant._id });
     } catch (err) {
       await Invitation.updateOne({ _id: invite._id, status: 'accepted' }, { status: 'pending', $unset: { respondedAt: 1 } });

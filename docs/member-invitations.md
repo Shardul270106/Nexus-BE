@@ -1,6 +1,6 @@
 # Member invitations
 
-New trips use email invitations. The owner opens People, selects Add Member, and enters an email and an optional cost multiplier. The invitation remains pending until the recipient signs in with that email and accepts or declines.
+The owner opens People, selects Add Member, and enters an email and an optional cost multiplier. Existing NexusTrip accounts are added directly. For unregistered emails, the invitation remains pending until the recipient signs in with that email and accepts or declines.
 
 An invitation expires after seven days. The server queues a reminder on day five while it remains pending. The owner can resend or cancel a pending invitation and invite again after a decline, expiry or cancellation.
 

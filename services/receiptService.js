@@ -559,6 +559,7 @@ ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 
 module.exports = {
   parseReceiptData,
+  localRegexParser,
   sanitizeAndValidateParsedData,
   normalizeCurrency,
   extractFinancialAmountsFromText

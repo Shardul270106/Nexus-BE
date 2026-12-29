@@ -67,4 +67,7 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`[TripLedger Server]: Running on port ${PORT}`);
   require('./services/invitationNotifications').startInvitationWorker();
+  require('./services/knowledgeWorker').startKnowledgeWorker();
+  require('./services/coordinationWorker').startCoordinationWorker();
+  require('./services/n8nWorker').startN8nWorker();
 });

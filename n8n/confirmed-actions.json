@@ -1,0 +1,284 @@
+{
+  "name": "NexusTrip confirmed actions",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "NexusTrip Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexustrip-automation",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "switch",
+      "name": "Route action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        260,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.actionType }}",
+                    "rightValue": "expense.create",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "expense.create"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.actionType }}",
+                    "rightValue": "document.import",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "document.import"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.actionType }}",
+                    "rightValue": "itinerary.add",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "itinerary.add"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "message-0",
+      "name": "Prepare expense.create",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        530,
+        100
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "title-0",
+              "name": "title",
+              "value": "Expense confirmed",
+              "type": "string"
+            },
+            {
+              "id": "message-0",
+              "name": "message",
+              "value": "An expense was confirmed in your trip. Review the expense and participant balances.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "message-1",
+      "name": "Prepare document.import",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        530,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "title-1",
+              "name": "title",
+              "value": "Itinerary document imported",
+              "type": "string"
+            },
+            {
+              "id": "message-1",
+              "name": "message",
+              "value": "A document was imported into your trip itinerary. Review the new entries and bookings.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "message-2",
+      "name": "Prepare itinerary.add",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        530,
+        500
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "title-2",
+              "name": "title",
+              "value": "Itinerary updated",
+              "type": "string"
+            },
+            {
+              "id": "message-2",
+              "name": "message",
+              "value": "A new itinerary entry was confirmed. Review the trip schedule.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond",
+      "name": "Return notification",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        820,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { accepted: true, title: $json.title, message: $json.message } }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "NexusTrip Webhook": {
+      "main": [
+        [
+          {
+            "node": "Route action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route action": {
+      "main": [
+        [
+          {
+            "node": "Prepare expense.create",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare document.import",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare itinerary.add",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare expense.create": {
+      "main": [
+        [
+          {
+            "node": "Return notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare document.import": {
+      "main": [
+        [
+          {
+            "node": "Return notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare itinerary.add": {
+      "main": [
+        [
+          {
+            "node": "Return notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

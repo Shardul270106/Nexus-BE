@@ -179,13 +179,13 @@ function calculateSettlement(trip, participants, expenses = [], payments = []) {
   return settlement;
 }
 
-async function recalculateParticipantBalances(tripId) {
-  const participants = await Participant.find({ trip_id: tripId });
-  const trip = await Trip.findById(tripId);
-  const expenses = await Expense.find({ tripId });
-  const payments = await Payment.find({ trip_id: tripId, status: 'completed' });
-  const refunds = await Refund.find({ trip_id: tripId, refund_status: 'completed' });
-  const bookings = (await Booking.find({ trip_id: tripId })).filter(booking =>
+async function recalculateParticipantBalances(tripId, session = null) {
+  const participants = await Participant.find({ trip_id: tripId }).session(session);
+  const trip = await Trip.findById(tripId).session(session);
+  const expenses = await Expense.find({ tripId }).session(session);
+  const payments = await Payment.find({ trip_id: tripId, status: 'completed' }).session(session);
+  const refunds = await Refund.find({ trip_id: tripId, refund_status: 'completed' }).session(session);
+  const bookings = (await Booking.find({ trip_id: tripId }).session(session)).filter(booking =>
     ['confirmed', 'modified', 'completed'].includes(booking.status)
   );
 
@@ -338,7 +338,7 @@ async function recalculateParticipantBalances(tripId) {
     p.total_owed = fromCents(consumptionShareCents + settlementReceived);
     p.balance = fromCents(upfrontPaidCents - consumptionShareCents + settlementPaid - settlementReceived);
 
-    await p.save();
+    await p.save({ session });
   }
 
   participants.calculation_errors = calculationErrors;

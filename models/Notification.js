@@ -11,7 +11,7 @@ const NotificationSchema = new mongoose.Schema({
   path: { type: String, default: '' },
   inApp: { type: Boolean, default: true },
   readAt: Date,
-  delivery: { type: String, enum: ['queued', 'sending', 'sent'], default: 'queued' },
+  delivery: { type: String, enum: ['queued', 'sending', 'sent', 'in_app_only'], default: 'queued' },
   attempts: { type: Number, default: 0 },
   nextAttemptAt: { type: Date, default: Date.now },
   leaseUntil: Date

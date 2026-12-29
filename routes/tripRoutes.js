@@ -357,13 +357,13 @@ async function getTripWorkspace(req, res) {
       try {
         const extractedData = kind === 'receipt'
           ? await extractReceipt(file.buffer, file.originalname, file.mimetype)
-          : await extractItinerary(file.buffer);
+          : await extractItinerary(file.buffer, { currency: trip.currency });
         if (req.body.shareToGroup === 'true' && !existing?.storageKey) storedKey = await storeTripFile(file, trip._id, req.user.userId);
         const doc = await TripDocument.findOneAndUpdate({ tripId: trip._id, contentHash, status: { $ne: 'imported' } }, {
           $set: { extractedData, status: 'review', ...(storedKey ? { storageKey: storedKey } : {}) },
           $setOnInsert: { uploadedBy: req.user.userId, kind, originalName: file.originalname, sizeBytes: file.size, mediaType: file.mimetype }
         }, { upsert: true, new: true, setDefaultsOnInsert: true });
-        const warnings = kind === 'itinerary' ? findImportWarnings(extractedData.items, itineraryBlocks, bookings) : [];
+        const warnings = [...(extractedData.warnings || []), ...(kind === 'itinerary' ? findImportWarnings(extractedData.items, itineraryBlocks, bookings) : [])];
         return res.json({ success: true, documentId: doc._id, extractedData, warnings });
       } catch (error) {
         if (storedKey) await removeTripFile(storedKey).catch(() => {});

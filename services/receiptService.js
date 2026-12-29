@@ -1,21 +1,11 @@
 /**
  * Production AI Bill & Receipt Parsing Service
- * Leverages OpenRouter LLM (e.g. google/gemini-3.5-flash-lite) + Groq SDK + Tesseract OCR
+ * Uses Groq text extraction and Tesseract OCR.
  * Parses receipts, invoices, and bills into structured financial expense data.
  * Guarantees mathematical integrity so Subtotal and Grand Total are NEVER confused.
  */
 
-const { Groq } = require('groq-sdk');
 const Tesseract = require('tesseract.js');
-
-// Initialize Groq client dynamically
-function getGroqClient() {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    return null;
-  }
-  return new Groq({ apiKey });
-}
 
 // Supported Categories
 const VALID_CATEGORIES = [
@@ -365,87 +355,17 @@ function localRegexParser(extractedText, fileName = '') {
 }
 
 /**
- * Call OpenRouter API for Receipt Parsing (Supports multimodal vision when imageUrl is provided)
+ * Parse OCR text with the shared streaming Groq client.
  */
-async function callOpenRouterReceipt(prompt, imageUrl = null) {
-  const apiKey = process.env.APINEX_API_KEY;
-  if (!apiKey) return null;
-
-  const model = process.env.APINEX_MODEL || 'free/gpt-6-luna';
-  const siteUrl = process.env.CLIENT_URL || 'http://localhost:5173';
-
+async function callGroqReceipt(prompt) {
+  if (!process.env.GROQ_API_KEY) return null;
   try {
-    console.log(`[ReceiptService]: Calling OpenRouter (${model}) with ${imageUrl ? 'Multimodal Vision' : 'Text'}...`);
-    const userContent = imageUrl
-      ? [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: imageUrl } }
-        ]
-      : prompt;
-
-    const response = await fetch('https://api.apinex.bond/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'HTTP-Referer': siteUrl,
-        'X-Title': 'NexusTrip Receipt Parser',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: 'You are an expert AI financial receipt, invoice, and bill parser. Return strictly valid JSON.' },
-          { role: 'user', content: userContent }
-        ],
-        temperature: 0.1,
-        response_format: { type: 'json_object' }
-      })
-    });
-
-    if (!response.ok) {
-      const errText = await response.text();
-      console.warn(`[ReceiptService]: OpenRouter responded with status ${response.status}: ${errText}`);
-      return null;
-    }
-
-    const json = await response.json();
-    return json?.choices?.[0]?.message?.content || null;
+    const { completeGroqText } = await import('./groqTextCompletion.mjs');
+    return await completeGroqText([{ role: 'user', content: prompt }]);
   } catch (err) {
-    console.warn('[ReceiptService]: OpenRouter receipt error:', err.message);
+    console.warn('[ReceiptService] Groq request failed.', { status: err.status || 'unavailable' });
     return null;
   }
-}
-
-/**
- * Call Groq API for Receipt Parsing (Fallback)
- */
-async function callGroqReceipt(extractedText, prompt) {
-  const groq = getGroqClient();
-  if (!groq) return null;
-
-  const modelsToTry = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
-
-  for (const model of modelsToTry) {
-    try {
-      console.log(`[ReceiptService]: Calling Groq (${model}) for receipt parsing...`);
-      const response = await groq.chat.completions.create({
-        model,
-        messages: [
-          { role: 'system', content: 'You are an expert AI financial receipt, invoice, and bill parser. Return strictly valid JSON.' },
-          { role: 'user', content: prompt }
-        ],
-        temperature: 0.1,
-        max_tokens: 1000
-      });
-
-      if (response && response.choices && response.choices[0]?.message?.content) {
-        return response.choices[0].message.content.trim();
-      }
-    } catch (err) {
-      console.warn(`[ReceiptService]: Groq model ${model} failed: ${err.message}. Trying next...`);
-    }
-  }
-  return null;
 }
 
 /**
@@ -457,11 +377,8 @@ async function callGroqReceipt(extractedText, prompt) {
  */
 async function parseReceiptData(fileBuffer, fileName = 'receipt.jpg', mimeType = 'image/jpeg', rawTextInput = '') {
   let extractedText = rawTextInput || '';
-  let imageUrl = null;
-
-  if (fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0) {
-    const safeMime = (mimeType && mimeType.startsWith('image/')) ? mimeType : 'image/jpeg';
-    imageUrl = `data:${safeMime};base64,${fileBuffer.toString('base64')}`;
+  if (!extractedText && fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0) {
+    extractedText = await extractTextFromBuffer(fileBuffer, mimeType);
   }
 
   const prompt = `
@@ -501,24 +418,7 @@ CRITICAL RULES FOR ACCURACY:
 ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 `;
 
-  // Step 1: Query OpenRouter with Vision if image is present
-  let aiResponseContent = null;
-  if (imageUrl || extractedText) {
-    aiResponseContent = await callOpenRouterReceipt(prompt, imageUrl);
-  }
-
-  // Step 2: Fallback to OCR + Groq if OpenRouter failed
-  if (!aiResponseContent) {
-    if (!extractedText && fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0) {
-      console.log('[ReceiptService]: Running fallback Tesseract OCR...');
-      extractedText = await extractTextFromBuffer(fileBuffer, mimeType);
-    }
-    if (!extractedText || extractedText.length < 10) {
-      extractedText = `Receipt file: ${fileName || 'receipt.jpg'}. Extract details based on filename and standard receipt defaults.`;
-    }
-
-    aiResponseContent = await callGroqReceipt(extractedText, prompt);
-  }
+  const aiResponseContent = extractedText.trim() ? await callGroqReceipt(prompt) : null;
 
   // Step 3: Fallback to deterministic regex parser if both AI models failed
   if (!aiResponseContent) {
@@ -542,14 +442,8 @@ ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 
   try {
     const rawParsed = JSON.parse(cleanJsonString);
-    // Vision can return successfully while missing printed details. Run OCR on
-    // successful image parses too, so the deterministic currency/date/total
-    // checks below can correct model guesses using text actually on the bill.
-    if (!extractedText && fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length > 0) {
-      extractedText = await extractTextFromBuffer(fileBuffer, mimeType);
-    }
     const result = sanitizeAndValidateParsedData(rawParsed, extractedText);
-    result.source = imageUrl ? 'openrouter-vision' : 'openrouter-text';
+    result.source = 'groq-text';
     return result;
   } catch (parseErr) {
     console.error('[ReceiptService JSON Parse Error]:', parseErr.message, 'Raw response:', aiResponseContent);

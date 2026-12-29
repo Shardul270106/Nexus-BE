@@ -1,36 +1,43 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const { requestDocumentJson, normalizeReceipt, normalizeItems, parseObject } = require('../services/apinexDocumentService');
+const { requestDocumentJson, normalizeReceipt, normalizeItems, parseObject } = require('../services/groqDocumentService');
 const { extractReceipt, extractPdfText, splitDocumentText, receiptReviewWarnings } = require('../services/documentExtractionService');
 
 function withApiKey(t) {
-  const previous = process.env.APINEX_API_KEY;
-  process.env.APINEX_API_KEY = 'test-key';
+  const previous = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = 'test-key';
   t.after(() => {
-    if (previous === undefined) delete process.env.APINEX_API_KEY;
-    else process.env.APINEX_API_KEY = previous;
+    if (previous === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = previous;
   });
 }
 
-test('sends the configured model and image content to APInex', async () => {
+test('streams OCR text to GPT-OSS and collects only the final content', async () => {
   let sent;
-  const result = await requestDocumentJson('receipt', { image: Buffer.from('image'), mediaType: 'image/png' }, {
-    apiKey: 'test-key', model: 'free/qwen4-35B-A3B', fetch: async (url, options) => {
-      assert.equal(url, 'https://api.apinex.bond/v1/chat/completions');
-      sent = JSON.parse(options.body);
-      return { ok: true, json: async () => ({ choices: [{ message: { content: '{"merchant":"Cafe"}' } }] }) };
-    }
+  const result = await requestDocumentJson('receipt', { text: 'Cafe Total INR 120' }, {
+    apiKey: 'test-key', client: { chat: { completions: { create: async (body, options) => {
+      sent = body;
+      assert.equal(options.maxRetries, 0);
+      return (async function* () {
+        yield { choices: [{ delta: { reasoning: 'ignored' } }] };
+        yield { choices: [{ delta: { content: '{"merchant":' } }] };
+        yield { choices: [{ delta: { content: '"Cafe"}' }, finish_reason: 'stop' }] };
+      })();
+    } } } }
   });
-  assert.equal(sent.model, 'free/qwen4-35B-A3B');
-  assert.equal(sent.messages[1].content[1].image_url.url, 'data:image/png;base64,aW1hZ2U=');
+  assert.equal(sent.model, 'openai/gpt-oss-120b');
+  assert.equal(sent.stream, true);
+  assert.equal(sent.max_completion_tokens, 2048);
+  assert.equal(sent.reasoning_effort, 'medium');
+  assert.match(sent.messages[0].content, /Cafe Total INR 120/);
   assert.equal(result.merchant, 'Cafe');
 });
 
 test('provider failures and malformed responses return a fallback signal', async () => {
-  assert.equal(await requestDocumentJson('receipt', { text: 'bill' }, { apiKey: '', fetch: () => { throw Error(); } }), null);
-  assert.equal(await requestDocumentJson('receipt', { text: 'bill' }, { apiKey: 'test', fetch: async () => ({ ok: false }) }), null);
-  assert.equal(await requestDocumentJson('receipt', { text: 'bill' }, { apiKey: 'test', fetch: async () => { throw Error(); } }), null);
+  assert.equal(await requestDocumentJson('receipt', { text: 'bill' }, { apiKey: '' }), null);
+  const client = { chat: { completions: { create: async () => { throw Error(); } } } };
+  assert.equal(await requestDocumentJson('receipt', { text: 'bill' }, { apiKey: 'test', client }), null);
   assert.equal(parseObject('not JSON'), null);
   assert.deepEqual(parseObject('```json\n{"items":[]}\n```'), { items: [] });
 });
@@ -47,26 +54,31 @@ test('normalizes fields without inventing missing dates, amounts or categories',
   assert.equal(items[0].bookingType, 'other');
 });
 
-test('bill vision is checked against OCR and falls back to text when unavailable', async t => {
+test('bill OCR is passed to Groq and checked against printed totals', async t => {
   withApiKey(t);
   const result = await extractReceipt(Buffer.from('image'), 'bill.png', 'image/png', {
     recognize: async () => 'Cafe\nGrand Total INR 120.00',
-    request: async () => ({ merchant: 'Cafe', amount: 125, currency: 'INR', category: 'FOOD' })
+    request: async (kind, input) => {
+      assert.equal(input.text, 'Cafe\nGrand Total INR 120.00');
+      assert.equal(input.image, undefined);
+      return { merchant: 'Cafe', amount: 125, currency: 'INR', category: 'FOOD' };
+    }
   });
-  assert.equal(result.method, 'apinex-vision');
+  assert.equal(result.method, 'groq-text');
   assert.match(result.warnings[0].message, /total differs/i);
   const calls = [];
   const fallback = await extractReceipt(Buffer.from('image'), 'bill.png', 'image/png', {
     recognize: async () => 'Cafe\nGrand Total INR 120.00',
-    request: async (kind, input) => { calls.push(input); return input.image ? null : { merchant: 'Cafe', amount: 120, currency: 'INR' }; }
+    request: async (kind, input) => { calls.push(input); return null; }
   });
-  assert.equal(calls.length, 2);
-  assert.equal(fallback.method, 'apinex-text');
+  assert.equal(calls.length, 1);
+  assert.equal(fallback.method, 'image-ocr');
   assert.equal(fallback.amount, 120);
+  assert.match(fallback.warnings[0].message, /Groq extraction was unavailable/);
   assert.deepEqual(receiptReviewWarnings({ amount: 120, currency: 'USD' }, 'Grand Total INR 120.00').map(w => w.message.includes('currency')), [true]);
 });
 
-test('mixed PDFs retain native text and use vision or OCR for individual scanned pages', async () => {
+test('mixed PDFs retain native text and OCR individual scanned pages', async () => {
   const rendered = [];
   const result = await extractPdfText(Buffer.from('pdf'), {
     runCommand: async (command, args) => {
@@ -77,12 +89,19 @@ test('mixed PDFs retain native text and use vision or OCR for individual scanned
       await fs.writeFile(args.at(-1) + '.png', String(page));
       return { stdout: '' };
     },
-    transcribePage: async image => image.toString() === '2' ? 'Second page from vision' : null,
-    recognizePage: async () => 'Third page from OCR'
+    recognizePage: async imagePath => imagePath.includes('render-2') ? 'Second page from OCR' : 'Third page from OCR'
   });
   assert.deepEqual(rendered, [2, 3]);
   assert.equal(result.method, 'pdf-mixed');
   assert.match(result.text, /First page[\s\S]*Second page[\s\S]*Third page/);
+});
+
+test('rejects truncated streamed responses', async () => {
+  const { completeGroqText } = await import('../services/groqTextCompletion.mjs');
+  const client = { chat: { completions: { create: async () => (async function* () {
+    yield { choices: [{ delta: { content: '{' }, finish_reason: 'length' }] };
+  })() } } };
+  await assert.rejects(completeGroqText([], { client }), /did not finish/);
 });
 
 test('splits long documents without dropping content', () => {

@@ -6,6 +6,7 @@
  */
 
 const Tesseract = require('tesseract.js');
+const { ollamaChat } = require('./ollamaService');
 
 // Supported Categories
 const VALID_CATEGORIES = [
@@ -418,7 +419,15 @@ CRITICAL RULES FOR ACCURACY:
 ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
 `;
 
-  const aiResponseContent = extractedText.trim() ? await callGroqReceipt(prompt) : null;
+  const hasImage = fileBuffer && Buffer.isBuffer(fileBuffer) && fileBuffer.length && mimeType.startsWith('image/');
+  const message = { role: 'user', content: prompt };
+  if (hasImage) message.images = [fileBuffer.toString('base64')];
+  let aiResponseContent = (hasImage || extractedText.trim()) ? await ollamaChat([message]) : null;
+  let source = hasImage ? 'ollama-vision' : 'ollama-text';
+  if (!aiResponseContent && extractedText.trim()) {
+    aiResponseContent = await callGroqReceipt(prompt);
+    source = 'groq-text';
+  }
 
   // Step 3: Fallback to deterministic regex parser if both AI models failed
   if (!aiResponseContent) {
@@ -443,7 +452,7 @@ ${extractedText ? `OPTIONAL EXTRACTED TEXT CONTEXT:\n${extractedText}` : ''}
   try {
     const rawParsed = JSON.parse(cleanJsonString);
     const result = sanitizeAndValidateParsedData(rawParsed, extractedText);
-    result.source = 'groq-text';
+    result.source = source;
     return result;
   } catch (parseErr) {
     console.error('[ReceiptService JSON Parse Error]:', parseErr.message, 'Raw response:', aiResponseContent);

@@ -57,6 +57,7 @@ test('normalizes fields without inventing missing dates, amounts or categories',
 test('bill OCR is passed to Groq and checked against printed totals', async t => {
   withApiKey(t);
   const result = await extractReceipt(Buffer.from('image'), 'bill.png', 'image/png', {
+    ollamaEnabled: false,
     recognize: async () => 'Cafe\nGrand Total INR 120.00',
     request: async (kind, input) => {
       assert.equal(input.text, 'Cafe\nGrand Total INR 120.00');
@@ -68,13 +69,14 @@ test('bill OCR is passed to Groq and checked against printed totals', async t =>
   assert.match(result.warnings[0].message, /total differs/i);
   const calls = [];
   const fallback = await extractReceipt(Buffer.from('image'), 'bill.png', 'image/png', {
+    ollamaEnabled: false,
     recognize: async () => 'Cafe\nGrand Total INR 120.00',
     request: async (kind, input) => { calls.push(input); return null; }
   });
   assert.equal(calls.length, 1);
   assert.equal(fallback.method, 'image-ocr');
   assert.equal(fallback.amount, 120);
-  assert.match(fallback.warnings[0].message, /Groq extraction was unavailable/);
+  assert.match(fallback.warnings[0].message, /AI extraction was unavailable/);
   assert.deepEqual(receiptReviewWarnings({ amount: 120, currency: 'USD' }, 'Grand Total INR 120.00').map(w => w.message.includes('currency')), [true]);
 });
 

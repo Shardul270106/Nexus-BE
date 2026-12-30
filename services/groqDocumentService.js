@@ -80,5 +80,5 @@ async function requestDocumentJson(kind, { text = '' } = {}, options = {}) {
   }
 }
 
-module.exports = { requestDocumentJson, normalizeReceipt, normalizeItems, parseObject };
+module.exports = { requestDocumentJson, normalizeReceipt, normalizeItems, parseObject, documentPrompts: prompts };
 

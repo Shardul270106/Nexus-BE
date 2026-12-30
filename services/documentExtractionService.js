@@ -7,6 +7,8 @@ const { createHash } = require('node:crypto');
 const Tesseract = require('tesseract.js');
 const { localRegexParser, extractFinancialAmountsFromText } = require('./receiptService');
 const { requestDocumentJson, normalizeReceipt, normalizeItems } = require('./groqDocumentService');
+const { isOllamaEnabled } = require('./ollamaService');
+const { requestOllamaDocument } = require('./ollamaDocumentService');
 
 const runFile = promisify(execFile);
 const MAX_PAGES = 30;
@@ -18,6 +20,34 @@ function documentHash(buffer) {
 async function recognizeImage(image) {
   const result = await Tesseract.recognize(image, 'eng', { logger: () => {} });
   return result.data.text.trim();
+}
+
+async function extractPdfWithVision(buffer) {
+  if (!isOllamaEnabled()) return extractPdfText(buffer);
+  let available = true;
+  const deadline = Date.now() + 45000;
+  return extractPdfText(buffer, { recognizePage: async imagePath => {
+    const remaining = deadline - Date.now();
+    if (available && remaining > 0) {
+      const text = await requestOllamaDocument('transcription', { image: await fs.readFile(imagePath) }, { timeoutMs: Math.min(20000, remaining) });
+      if (text?.trim()) return text;
+      available = false;
+    }
+    return recognizeImage(imagePath);
+  } });
+}
+
+async function requestPreferredDocument(kind, input, { ollamaRequest = requestOllamaDocument, groqRequest = requestDocumentJson, ollamaEnabled = isOllamaEnabled(), timeoutMs = 60000 } = {}) {
+  const normalize = kind === 'receipt' ? normalizeReceipt : normalizeItems;
+  if (ollamaEnabled) {
+    const data = normalize(await ollamaRequest(kind, input, { timeoutMs }));
+    if (data && (kind !== 'itinerary' || data.length)) return { data, method: input.image ? 'ollama-vision' : 'ollama-text' };
+  }
+  if (input.text && process.env.GROQ_API_KEY) {
+    const data = normalize(await groqRequest(kind, input, { timeoutMs: Math.min(45000, timeoutMs) }));
+    if (data && (kind !== 'itinerary' || data.length)) return { data, method: 'groq-text' };
+  }
+  return null;
 }
 
 // Poppler is used when available. Scanned pages and installations without
@@ -104,27 +134,40 @@ function enrichReceiptFromText(receipt, text) {
   return { ...receipt, amount: receipt.amount || (total > 0 ? total : null), currency: receipt.currency || printedCurrency(text) };
 }
 
-async function extractReceipt(buffer, filename, mediaType, { recognize = recognizeImage, request = requestDocumentJson } = {}) {
-  const extracted = mediaType === 'application/pdf'
-    ? await extractPdfText(buffer)
-    : { text: await recognize(buffer).catch(() => ''), method: 'image-ocr' };
-  if (!extracted.text?.trim()) throw new Error('No readable text was found on the bill.');
-  if (process.env.GROQ_API_KEY) {
-    const ai = normalizeReceipt(await request('receipt', { text: extracted.text.slice(0, 60000) }));
-    if (ai) {
-      const result = enrichReceiptFromText(ai, extracted.text);
-      return { ...result, method: 'groq-text', sourceMethod: extracted.method, warnings: receiptReviewWarnings(result, extracted.text) };
+async function extractReceipt(buffer, filename, mediaType, { recognize = recognizeImage, request = requestDocumentJson,
+  ollamaRequest = requestOllamaDocument, ollamaEnabled = isOllamaEnabled(), pdfExtract = extractPdfWithVision } = {}) {
+  if (mediaType !== 'application/pdf' && ollamaEnabled) {
+    const ocr = recognize(buffer).catch(() => '');
+    const vision = await requestPreferredDocument('receipt', { image: buffer }, { ollamaRequest, ollamaEnabled, timeoutMs: 30000 });
+    const text = await ocr;
+    if (vision) {
+      const result = enrichReceiptFromText(vision.data, text);
+      return { ...result, method: vision.method, warnings: receiptReviewWarnings(result, text) };
     }
+    return finishReceiptFromText(text, 'image-ocr', filename, { request, ollamaRequest, ollamaEnabled });
   }
-  const parsed = localRegexParser(extracted.text, filename);
-  const amounts = extractFinancialAmountsFromText(extracted.text);
+  const extracted = mediaType === 'application/pdf'
+    ? await pdfExtract(buffer)
+    : { text: await recognize(buffer).catch(() => ''), method: 'image-ocr' };
+  return finishReceiptFromText(extracted.text, extracted.method, filename, { request, ollamaRequest, ollamaEnabled });
+}
+
+async function finishReceiptFromText(text, method, filename, { request, ollamaRequest, ollamaEnabled }) {
+  if (!text?.trim()) throw new Error('No readable text was found on the bill.');
+  const ai = await requestPreferredDocument('receipt', { text: text.slice(0, 60000) }, { groqRequest: request, ollamaRequest, ollamaEnabled });
+  if (ai) {
+    const result = enrichReceiptFromText(ai.data, text);
+    return { ...result, method: ai.method, sourceMethod: method, warnings: receiptReviewWarnings(result, text) };
+  }
+  const parsed = localRegexParser(text, filename);
+  const amounts = extractFinancialAmountsFromText(text);
   const explicitTotal = amounts.explicitGrandTotal || amounts.standaloneTotal || null;
   return {
     merchant: parsed.merchant || '', category: parsed.category || 'OTHER',
-    date: printedDate(extracted.text), currency: printedCurrency(extracted.text),
+    date: printedDate(text), currency: printedCurrency(text),
     amount: explicitTotal > 0 ? explicitTotal : null,
-    confidence: Number(parsed.confidence || 0), method: extracted.method,
-    warnings: [{ message: 'Groq extraction was unavailable. Review the locally extracted bill details.' }]
+    confidence: Number(parsed.confidence || 0), method,
+    warnings: [{ message: 'AI extraction was unavailable. Review the locally extracted bill details.' }]
   };
 }
 
@@ -145,21 +188,23 @@ function fallbackItinerary(text) {
   return items.slice(0, 100);
 }
 
-async function extractItinerary(buffer, { currency = '' } = {}) {
-  const extracted = await extractPdfText(buffer);
+async function extractItinerary(buffer, { currency = '', pdfExtract = extractPdfWithVision,
+  requestPreferred = requestPreferredDocument, aiEnabled = isOllamaEnabled() || Boolean(process.env.GROQ_API_KEY) } = {}) {
+  const extracted = await pdfExtract(buffer);
   if (!extracted.text.trim()) throw new Error('No readable text was found in the PDF.');
-  if (process.env.GROQ_API_KEY) {
+  if (aiEnabled) {
     const chunks = splitDocumentText(extracted.text);
     const deadline = Date.now() + 90000;
     const items = [];
     let successful = 0;
     let incomplete = false;
     let available = true;
+    let method = '';
     for (const chunk of chunks) {
       const remaining = deadline - Date.now();
-      const parsed = available && remaining > 0
-        ? normalizeItems(await requestDocumentJson('itinerary', { text: chunk }, { timeoutMs: Math.min(45000, remaining) })) : null;
-      if (parsed && parsed.length) { items.push(...parsed); successful++; }
+      const result = available && remaining > 0
+        ? await requestPreferred('itinerary', { text: chunk }, { timeoutMs: Math.min(45000, remaining) }) : null;
+      if (result) { items.push(...result.data); successful++; method = method && method !== result.method ? 'mixed-ai' : result.method; }
       else { items.push(...fallbackItinerary(chunk)); incomplete = true; available = false; }
     }
     if (successful) {
@@ -171,12 +216,12 @@ async function extractItinerary(buffer, { currency = '' } = {}) {
           item.cost = null;
         }
       }
-      return { items: unique.slice(0, 100), method: 'groq-text', sourceMethod: extracted.method, pages: extracted.pages,
+      return { items: unique.slice(0, 100), method, sourceMethod: extracted.method, pages: extracted.pages,
         warnings };
     }
   }
   return { items: fallbackItinerary(extracted.text), method: extracted.method, pages: extracted.pages,
-    warnings: [{ message: 'Groq extraction was unavailable or returned no entries. Review and add entries manually.' }] };
+    warnings: [{ message: 'AI extraction was unavailable or returned no entries. Review and add entries manually.' }] };
 }
 
 function splitDocumentText(text, maxLength = 45000) {

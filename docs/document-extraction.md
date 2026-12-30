@@ -7,21 +7,27 @@ The chat attachment menu accepts bill images and PDFs, and itinerary PDFs. The i
 Set these on the backend service and redeploy.
 
 ```dotenv
-GROQ_API_KEY=your_groq_key
+OLLAMA_API_KEY=your_ollama_cloud_key
+OLLAMA_MODEL=deepseek-v4.1-flash
+GROQ_API_KEY=your_optional_groq_key
 FEATURE_TRIP_ASSISTANT=true
 FEATURE_DOCUMENT_IMPORT=true
+ASSISTANT_LLM_ENABLED=true
 ```
 
-The Groq key enables AI extraction. The document flow uses `openai/gpt-oss-120b` with streaming enabled. Keep the key on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for PDF and image text extraction. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
+Ollama Cloud is called directly from the backend. The model defaults to `deepseek-v4.1-flash`. The optional Groq key enables a text fallback using `openai/gpt-oss-120b`. Keep keys on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for local PDF and OCR fallback. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
 
 ## Processing
 
-- Bill images are read with Tesseract. Groq extracts fields from the OCR text, and printed totals and currency are checked for disagreements.
-- PDFs use their embedded text where available. Pages with little text are rendered and read with Tesseract.
-- Groq extracts structured bill fields or itinerary and booking entries. Invalid or unavailable responses fall back to local extraction.
-- The preview shows Groq when it supplied the fields. Warnings identify extraction failures or conflicting bill totals and currencies. Review dates, prices, booking details and currency before confirming.
+- Bill images go to Ollama vision. Local OCR checks printed totals and currency for disagreements.
+- PDFs use embedded text where available. Pages with little text are rendered and sent to Ollama for transcription, with Tesseract as fallback.
+- Ollama extracts bill fields and itinerary or booking entries. If it fails, the flow tries Groq on the extracted text, then local extraction.
+- The preview shows the provider that supplied the fields. Review dates, prices, booking details and currency before confirming.
+- With `ASSISTANT_LLM_ENABLED=true`, the assistant uses Ollama to answer from retrieved trip records. Groq and the local retrieval response remain fallbacks.
 - Uploads are limited to 10 MB and PDFs to 30 pages. Long documents can require manual additions if the model times out or the 100-entry import limit is reached.
 
-Groq receives extracted text when enabled. The GPT-OSS model takes text input. A successful local test does not verify the live Groq account. Test a sample bill and a scanned itinerary in the deployed app after configuring Render. Groq errors log the HTTP status when available.
+Ollama receives document images or text and, for assistant answers, retrieved trip records. Cloud usage may incur charges. Ollama Cloud does not enforce structured outputs, so responses are parsed and validated before preview. Local tests do not verify a live cloud account. Test a sample bill and a scanned itinerary after deploying. Provider errors log the status when available.
 
 Run the backend tests with `node --test test/*.test.js`. The optional PDF integration test can be enabled with `NEXUSTRIP_PDF_INTEGRATION=true`.
+
+After setting the Render variables, run `npm run test:ollama` in the backend service shell to check cloud text extraction with a synthetic bill. This makes a cloud request. Upload a sample bill image in shared chat to verify vision separately.

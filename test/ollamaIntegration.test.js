@@ -8,7 +8,7 @@ const { answerTripQuestion } = require('../services/tripAssistantService');
 test('Ollama SDK sends cloud chat with model, bearer key and image', async () => {
   let sent;
   const result = await ollamaChat([{ role: 'user', content: 'Read bill', images: [Buffer.from('bill').toString('base64')] }], {
-    apiKey: 'test-key', model: 'deepseek-v4.1-flash', fetchRequest: async (url, options) => {
+    apiKey: 'test-key', model: 'glm-5.3-flash', fetchRequest: async (url, options) => {
       sent = { url, headers: new Headers(options.headers), body: JSON.parse(options.body) };
       return new Response(JSON.stringify({ message: { content: 'Bill read' }, done: true }), { status: 200 });
     }
@@ -16,9 +16,16 @@ test('Ollama SDK sends cloud chat with model, bearer key and image', async () =>
   assert.equal(result, 'Bill read');
   assert.equal(new URL(sent.url).href, 'https://ollama.com/api/chat');
   assert.equal(sent.headers.get('authorization'), 'Bearer test-key');
-  assert.equal(sent.body.model, 'deepseek-v4.1-flash');
+  assert.equal(sent.body.model, 'glm-5.3-flash');
   assert.equal(sent.body.messages[0].images[0], 'YmlsbA==');
   assert.equal(sent.body.stream, false);
+});
+
+test('chat checks can report cloud payment errors without a live request', async () => {
+  await assert.rejects(ollamaChat([{ role: 'user', content: 'test' }], {
+    apiKey: 'test-key', model: 'glm-5.3-flash', throwOnError: true,
+    fetchRequest: async () => new Response(JSON.stringify({ error: 'Payment required' }), { status: 402 })
+  }), error => error.status_code === 402 || error.status === 402);
 });
 
 test('document prompts attach images and recover JSON wrapped in prose', async () => {

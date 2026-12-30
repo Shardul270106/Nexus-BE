@@ -5,7 +5,7 @@ function isOllamaEnabled() {
 }
 
 async function ollamaChat(messages, { client, timeoutMs = 60000, apiKey = process.env.OLLAMA_API_KEY,
-  model = process.env.OLLAMA_MODEL?.trim() || 'deepseek-v4.1-flash', fetchRequest = globalThis.fetch } = {}) {
+  model = process.env.OLLAMA_MODEL?.trim() || 'glm-5.3-flash', fetchRequest = globalThis.fetch, throwOnError = false } = {}) {
   if (!client && !apiKey?.trim()) return null;
   try {
     const ollama = client || new Ollama({
@@ -16,6 +16,7 @@ async function ollamaChat(messages, { client, timeoutMs = 60000, apiKey = proces
     const response = await ollama.chat({ model, messages, stream: false, options: { temperature: 0 } });
     return response.message?.content?.trim() || null;
   } catch (error) {
+    if (throwOnError) throw error;
     console.warn('[Ollama] Cloud request failed.', { status: error.status_code || error.status || 'unavailable' });
     return null;
   }

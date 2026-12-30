@@ -8,7 +8,8 @@
     "dev": "nodemon server.js",
     "seed": "node seed_demo_data.js",
     "test:sim": "node test_edge_cases_simulation.js",
-    "test:ollama": "node scripts/check-ollama.js"
+    "test:ollama": "node scripts/check-ollama.js",
+    "test:ollama:chat": "node scripts/check-ollama-chat.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

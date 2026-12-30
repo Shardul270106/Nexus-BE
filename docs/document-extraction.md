@@ -8,14 +8,14 @@ Set these on the backend service and redeploy.
 
 ```dotenv
 OLLAMA_API_KEY=your_ollama_cloud_key
-OLLAMA_MODEL=deepseek-v4.1-flash
+OLLAMA_MODEL=glm-5.3-flash
 GROQ_API_KEY=your_optional_groq_key
 FEATURE_TRIP_ASSISTANT=true
 FEATURE_DOCUMENT_IMPORT=true
 ASSISTANT_LLM_ENABLED=true
 ```
 
-Ollama Cloud is called directly from the backend. The model defaults to `deepseek-v4.1-flash`. The optional Groq key enables a text fallback using `openai/gpt-oss-120b`. Keep keys on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for local PDF and OCR fallback. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
+Ollama Cloud is called directly from the backend. The model defaults to `glm-5.3-flash`. Update any existing `OLLAMA_MODEL` setting to select it. The optional Groq key enables a text fallback using `openai/gpt-oss-120b`. Keep keys on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for local PDF and OCR fallback. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
 
 ## Processing
 
@@ -31,3 +31,5 @@ Ollama receives document images or text and, for assistant answers, retrieved tr
 Run the backend tests with `node --test test/*.test.js`. The optional PDF integration test can be enabled with `NEXUSTRIP_PDF_INTEGRATION=true`.
 
 After setting the Render variables, run `npm run test:ollama` in the backend service shell to check cloud text extraction with a synthetic bill. This makes a cloud request. Upload a sample bill image in shared chat to verify vision separately.
+
+Run `npm run test:ollama:chat` from the backend directory to request and print a real GLM 5.3 Flash reply. This uses the same server-side client as the app and may consume cloud credits.

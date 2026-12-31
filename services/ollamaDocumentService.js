@@ -1,7 +1,7 @@
 const { ollamaChat } = require('./ollamaService');
 const { documentPrompts, parseObject } = require('./groqDocumentService');
 
-async function requestOllamaDocument(kind, { text = '', image } = {}, { chat = ollamaChat, timeoutMs = 60000 } = {}) {
+async function requestModelDocument(kind, { text = '', image } = {}, { chat = ollamaChat, timeoutMs = 60000 } = {}) {
   const prompt = kind === 'transcription'
     ? 'Transcribe the visible document faithfully. Preserve labels, dates, amounts and table rows. Return only the text, marking unreadable sections as [unreadable].'
     : documentPrompts[kind];
@@ -21,4 +21,4 @@ async function requestOllamaDocument(kind, { text = '', image } = {}, { chat = o
   return parseObject(repaired);
 }
 
-module.exports = { requestOllamaDocument };
+module.exports = { requestOllamaDocument: requestModelDocument, requestModelDocument };

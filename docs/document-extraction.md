@@ -7,6 +7,8 @@ The chat attachment menu accepts bill images and PDFs, and itinerary PDFs. The i
 Set these on the backend service and redeploy.
 
 ```dotenv
+NVIDIA_API_KEY=your_nvidia_api_key
+NVIDIA_MODEL=qwen/qwen4-35b-a3b
 OLLAMA_API_KEY=your_ollama_cloud_key
 OLLAMA_MODEL=glm-5.3-flash
 GROQ_API_KEY=your_optional_groq_key
@@ -15,18 +17,18 @@ FEATURE_DOCUMENT_IMPORT=true
 ASSISTANT_LLM_ENABLED=true
 ```
 
-Ollama Cloud is called directly from the backend. The model defaults to `glm-5.3-flash`. Update any existing `OLLAMA_MODEL` setting to select it. The optional Groq key enables a text fallback using `openai/gpt-oss-120b`. Keep keys on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for local PDF and OCR fallback. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
+NVIDIA is preferred when `NVIDIA_API_KEY` is set. Its default model is `qwen/qwen4-35b-a3b`. Ollama is used only when NVIDIA is not configured. Groq can process extracted text when `GROQ_API_KEY` is set. Remove `OLLAMA_API_KEY` if you want to avoid Ollama Cloud requests. Keep keys on the backend. Poppler tools (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract English data are needed for local PDF and OCR fallback. `POPPLER_BIN_DIR` can point to the directory containing Poppler when it is outside the system PATH.
 
 ## Processing
 
-- Bill images go to Ollama vision. Local OCR checks printed totals and currency for disagreements.
-- PDFs use embedded text where available. Pages with little text are rendered and sent to Ollama for transcription, with Tesseract as fallback.
-- Ollama extracts bill fields and itinerary or booking entries. If it fails, the flow tries Groq on the extracted text, then local extraction.
+- Bill images go to NVIDIA vision when configured, otherwise to Ollama if configured. Local OCR checks printed totals and currency for disagreements.
+- PDFs use embedded text where available. Pages with little text are rendered for the configured vision provider, then Tesseract if it fails.
+- NVIDIA extracts bill fields and itinerary or booking entries when configured. The flow can fall back to Groq on extracted text, then local extraction.
 - The preview shows the provider that supplied the fields. Review dates, prices, booking details and currency before confirming.
-- With `ASSISTANT_LLM_ENABLED=true`, the assistant uses Ollama to answer from retrieved trip records. Groq and the local retrieval response remain fallbacks.
+- With `ASSISTANT_LLM_ENABLED=true`, the assistant uses NVIDIA when configured, otherwise Ollama if configured, then Groq if configured, to answer from retrieved trip records. The local retrieval response remains available.
 - Uploads are limited to 10 MB and PDFs to 30 pages. Long documents can require manual additions if the model times out or the 100-entry import limit is reached.
 
-Ollama receives document images or text and, for assistant answers, retrieved trip records. Cloud usage may incur charges. Ollama Cloud does not enforce structured outputs, so responses are parsed and validated before preview. Local tests do not verify a live cloud account. Test a sample bill and a scanned itinerary after deploying. Provider errors log the status when available.
+Configured cloud providers receive document images or text and, for assistant answers, retrieved trip records. Cloud usage may incur charges. Responses are parsed and validated before preview. Local tests do not verify a live cloud account. Test a sample bill and a scanned itinerary after deploying. Provider errors log the status when available.
 
 Run the backend tests with `node --test test/*.test.js`. The optional PDF integration test can be enabled with `NEXUSTRIP_PDF_INTEGRATION=true`.
 

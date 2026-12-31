@@ -9,6 +9,8 @@ const { localRegexParser, extractFinancialAmountsFromText } = require('./receipt
 const { requestDocumentJson, normalizeReceipt, normalizeItems } = require('./groqDocumentService');
 const { isOllamaEnabled } = require('./ollamaService');
 const { requestOllamaDocument } = require('./ollamaDocumentService');
+const { isNvidiaEnabled } = require('./nvidiaService');
+const { requestNvidiaDocument } = require('./nvidiaDocumentService');
 
 const runFile = promisify(execFile);
 const MAX_PAGES = 30;
@@ -23,22 +25,38 @@ async function recognizeImage(image) {
 }
 
 async function extractPdfWithVision(buffer) {
-  if (!isOllamaEnabled()) return extractPdfText(buffer);
+  if (!isNvidiaEnabled() && !isOllamaEnabled()) return extractPdfText(buffer);
+  let nvidiaAvailable = isNvidiaEnabled();
+  let ollamaAvailable = !nvidiaAvailable && isOllamaEnabled();
   let available = true;
   const deadline = Date.now() + 45000;
   return extractPdfText(buffer, { recognizePage: async imagePath => {
     const remaining = deadline - Date.now();
     if (available && remaining > 0) {
-      const text = await requestOllamaDocument('transcription', { image: await fs.readFile(imagePath) }, { timeoutMs: Math.min(20000, remaining) });
-      if (text?.trim()) return text;
+      const input = { image: await fs.readFile(imagePath) };
+      const options = { timeoutMs: Math.min(20000, remaining) };
+      if (nvidiaAvailable) {
+        const text = await requestNvidiaDocument('transcription', input, options);
+        if (text?.trim()) return text;
+        nvidiaAvailable = false;
+      }
+      if (ollamaAvailable && Date.now() < deadline) {
+        const text = await requestOllamaDocument('transcription', input, { timeoutMs: Math.min(20000, deadline - Date.now()) });
+        if (text?.trim()) return text;
+        ollamaAvailable = false;
+      }
       available = false;
     }
     return recognizeImage(imagePath);
   } });
 }
 
-async function requestPreferredDocument(kind, input, { ollamaRequest = requestOllamaDocument, groqRequest = requestDocumentJson, ollamaEnabled = isOllamaEnabled(), timeoutMs = 60000 } = {}) {
+async function requestPreferredDocument(kind, input, { nvidiaRequest = requestNvidiaDocument, nvidiaEnabled = isNvidiaEnabled(), ollamaRequest = requestOllamaDocument, groqRequest = requestDocumentJson, ollamaEnabled = isOllamaEnabled() && !isNvidiaEnabled(), timeoutMs = 60000 } = {}) {
   const normalize = kind === 'receipt' ? normalizeReceipt : normalizeItems;
+  if (nvidiaEnabled) {
+    const data = normalize(await nvidiaRequest(kind, input, { timeoutMs }));
+    if (data && (kind !== 'itinerary' || data.length)) return { data, method: input.image ? 'nvidia-vision' : 'nvidia-text' };
+  }
   if (ollamaEnabled) {
     const data = normalize(await ollamaRequest(kind, input, { timeoutMs }));
     if (data && (kind !== 'itinerary' || data.length)) return { data, method: input.image ? 'ollama-vision' : 'ollama-text' };
@@ -135,26 +153,26 @@ function enrichReceiptFromText(receipt, text) {
 }
 
 async function extractReceipt(buffer, filename, mediaType, { recognize = recognizeImage, request = requestDocumentJson,
-  ollamaRequest = requestOllamaDocument, ollamaEnabled = isOllamaEnabled(), pdfExtract = extractPdfWithVision } = {}) {
-  if (mediaType !== 'application/pdf' && ollamaEnabled) {
+  nvidiaRequest = requestNvidiaDocument, nvidiaEnabled = isNvidiaEnabled(), ollamaRequest = requestOllamaDocument, ollamaEnabled = isOllamaEnabled() && !isNvidiaEnabled(), pdfExtract = extractPdfWithVision } = {}) {
+  if (mediaType !== 'application/pdf' && (nvidiaEnabled || ollamaEnabled)) {
     const ocr = recognize(buffer).catch(() => '');
-    const vision = await requestPreferredDocument('receipt', { image: buffer }, { ollamaRequest, ollamaEnabled, timeoutMs: 30000 });
+    const vision = await requestPreferredDocument('receipt', { image: buffer }, { nvidiaRequest, nvidiaEnabled, ollamaRequest, ollamaEnabled, timeoutMs: 30000 });
     const text = await ocr;
     if (vision) {
       const result = enrichReceiptFromText(vision.data, text);
       return { ...result, method: vision.method, warnings: receiptReviewWarnings(result, text) };
     }
-    return finishReceiptFromText(text, 'image-ocr', filename, { request, ollamaRequest, ollamaEnabled });
+    return finishReceiptFromText(text, 'image-ocr', filename, { request, nvidiaRequest, nvidiaEnabled, ollamaRequest, ollamaEnabled });
   }
   const extracted = mediaType === 'application/pdf'
     ? await pdfExtract(buffer)
     : { text: await recognize(buffer).catch(() => ''), method: 'image-ocr' };
-  return finishReceiptFromText(extracted.text, extracted.method, filename, { request, ollamaRequest, ollamaEnabled });
+  return finishReceiptFromText(extracted.text, extracted.method, filename, { request, nvidiaRequest, nvidiaEnabled, ollamaRequest, ollamaEnabled });
 }
 
-async function finishReceiptFromText(text, method, filename, { request, ollamaRequest, ollamaEnabled }) {
+async function finishReceiptFromText(text, method, filename, { request, nvidiaRequest, nvidiaEnabled, ollamaRequest, ollamaEnabled }) {
   if (!text?.trim()) throw new Error('No readable text was found on the bill.');
-  const ai = await requestPreferredDocument('receipt', { text: text.slice(0, 60000) }, { groqRequest: request, ollamaRequest, ollamaEnabled });
+  const ai = await requestPreferredDocument('receipt', { text: text.slice(0, 60000) }, { groqRequest: request, nvidiaRequest, nvidiaEnabled, ollamaRequest, ollamaEnabled });
   if (ai) {
     const result = enrichReceiptFromText(ai.data, text);
     return { ...result, method: ai.method, sourceMethod: method, warnings: receiptReviewWarnings(result, text) };
@@ -189,7 +207,7 @@ function fallbackItinerary(text) {
 }
 
 async function extractItinerary(buffer, { currency = '', pdfExtract = extractPdfWithVision,
-  requestPreferred = requestPreferredDocument, aiEnabled = isOllamaEnabled() || Boolean(process.env.GROQ_API_KEY) } = {}) {
+  requestPreferred = requestPreferredDocument, aiEnabled = isNvidiaEnabled() || isOllamaEnabled() || Boolean(process.env.GROQ_API_KEY) } = {}) {
   const extracted = await pdfExtract(buffer);
   if (!extracted.text.trim()) throw new Error('No readable text was found in the PDF.');
   if (aiEnabled) {

@@ -4,7 +4,6 @@ const { Readable } = require('node:stream');
 const { nvidiaChat, readChatStream } = require('../services/nvidiaService');
 const { requestNvidiaDocument } = require('../services/nvidiaDocumentService');
 const { extractReceipt } = require('../services/documentExtractionService');
-const { answerTripQuestion } = require('../services/tripAssistantService');
 
 test('NVIDIA chat collects streamed content across chunk boundaries', async () => {
   let request;
@@ -45,17 +44,13 @@ test('receipt prefers NVIDIA vision and checks the printed total', async () => {
   assert.match(result.warnings[0].message, /total differs/i);
 });
 
-test('assistant uses NVIDIA with retrieved records', async t => {
-  const previous = process.env.ASSISTANT_LLM_ENABLED;
-  process.env.ASSISTANT_LLM_ENABLED = 'true';
-  t.after(() => { if (previous === undefined) delete process.env.ASSISTANT_LLM_ENABLED; else process.env.ASSISTANT_LLM_ENABLED = previous; });
-  const data = { trip: { _id: 't1', name: 'Goa' }, itineraryBlocks: [{ _id: 'i1', title: 'Beach walk', date: '2026-07-20', category: 'ACTIVITY' }], participants: [] };
-  const answer = await answerTripQuestion(data, 'When is the beach walk?', {
-    nvidiaEnabled: true, ollamaEnabled: false, nvidia: async messages => {
-      assert.match(messages[1].content, /Beach walk/);
-      return 'The beach walk is on 2026-07-20.';
+test('NVIDIA extracts itinerary entries from PDF text', async () => {
+  const result = await requestNvidiaDocument('itinerary', { text: 'Beach walk 2026-07-20' }, {
+    chat: async messages => {
+      assert.match(messages[0].content, /Beach walk 2026-07-20/);
+      return '{"items":[{"kind":"itinerary","title":"Beach walk","date":"2026-07-20"}]}';
     }
   });
-  assert.equal(answer.mode, 'nvidia');
-  assert.ok(answer.sources.some(source => source.id === 'i1'));
+  assert.equal(result.items[0].title, 'Beach walk');
+  assert.equal(result.items[0].date, '2026-07-20');
 });

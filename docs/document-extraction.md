@@ -25,10 +25,10 @@ NVIDIA is preferred when `NVIDIA_API_KEY` is set. Its default model is `qwen/qwe
 - PDFs use embedded text where available. Pages with little text are rendered for the configured vision provider, then Tesseract if it fails.
 - NVIDIA extracts bill fields and itinerary or booking entries when configured. The flow can fall back to Groq on extracted text, then local extraction.
 - The preview shows the provider that supplied the fields. Review dates, prices, booking details and currency before confirming.
-- With `ASSISTANT_LLM_ENABLED=true`, the assistant uses NVIDIA when configured, otherwise Ollama if configured, then Groq if configured, to answer from retrieved trip records. The local retrieval response remains available.
+- NVIDIA is used for document extraction, including uploads from shared chat. With `ASSISTANT_LLM_ENABLED=true`, assistant replies use the existing Ollama or Groq configuration. The local retrieval response remains available.
 - Uploads are limited to 10 MB and PDFs to 30 pages. Long documents can require manual additions if the model times out or the 100-entry import limit is reached.
 
-Configured cloud providers receive document images or text and, for assistant answers, retrieved trip records. Cloud usage may incur charges. Responses are parsed and validated before preview. Local tests do not verify a live cloud account. Test a sample bill and a scanned itinerary after deploying. Provider errors log the status when available.
+Configured document providers receive document images or text. The assistant's configured provider receives retrieved trip records. Cloud usage may incur charges. Responses are parsed and validated before preview. Local tests do not verify a live cloud account. Test a sample bill and a scanned itinerary after deploying. Provider errors log the status when available.
 
 Run the backend tests with `node --test test/*.test.js`. The optional PDF integration test can be enabled with `NEXUSTRIP_PDF_INTEGRATION=true`.
 
